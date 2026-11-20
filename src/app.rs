@@ -13,6 +13,7 @@ use ratatui::{
 };
 
 use crate::files::{self, Entry, Job, JobMsg, Preview, Sort};
+use crate::find::Find;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -21,6 +22,8 @@ pub enum Mode {
     Command,
     /// `/` live name filter
     Filter,
+    /// `//` recursive fuzzy find
+    Find,
     Rename,
     /// `a`: new file, or folder if the name ends in `/`
     Create,
@@ -50,7 +53,7 @@ pub struct External {
 }
 
 const COMMANDS: &[&str] = &[
-    "cd", "delete", "edit", "filter", "help", "mkdir", "mv", "open", "paste", "quit", "rename",
+    "cd", "delete", "edit", "filter", "find", "help", "mkdir", "mv", "open", "paste", "quit", "rename",
     "rm", "set", "shell", "sort", "touch",
 ];
 
@@ -96,6 +99,11 @@ pub struct App {
     pub confirm_prompt: String,
     pub external: Option<External>,
     pub should_quit: bool,
+    /// `//` results replace the listing while this is set
+    pub find: Option<Find>,
+    find_shown: std::time::Instant,
+    /// folder names `//` never descends into
+    pub find_ignore: Vec<String>,
 }
 
 impl App {
@@ -140,6 +148,9 @@ impl App {
             confirm_prompt: String::new(),
             external: None,
             should_quit: false,
+            find: None,
+            find_shown: std::time::Instant::now(),
+            find_ignore: vec!["node_modules".into(), "__pycache__".into()],
         };
         app.run_rc();
 
@@ -215,6 +226,10 @@ impl App {
     fn rebuild(&mut self, keep: Option<String>) {
         let keep = keep.or_else(|| self.current().map(|e| e.name.clone()));
         let old = self.cur();
+        if let Some(find) = &mut self.find {
+            self.entries = find.results();
+            return self.place_cursor(keep, old);
+        }
         let f = self.filter.as_deref().unwrap_or("");
         // smartcase, like vim's: an uppercase letter makes the filter case-sensitive
         let smart = f.chars().any(char::is_uppercase);
@@ -230,6 +245,10 @@ impl App {
             .collect();
         files::sort(&mut v, self.sort, self.sort_rev, self.dirs_first);
         self.entries = v;
+        self.place_cursor(keep, old);
+    }
+
+    fn place_cursor(&mut self, keep: Option<String>, old: usize) {
         let n = self.entries.len();
         let idx = keep
             .and_then(|k| self.entries.iter().position(|e| e.name == k))
@@ -289,9 +308,12 @@ impl App {
                 return false;
             }
         };
-        if let Some(e) = self.current() {
-            self.cursor_mem.insert(self.cwd.clone(), e.name.clone());
+        if self.find.is_none() {
+            if let Some(e) = self.current() {
+                self.cursor_mem.insert(self.cwd.clone(), e.name.clone());
+            }
         }
+        self.find = None;
         if record && target != self.cwd {
             self.back.push(self.cwd.clone());
             self.fwd.clear();
@@ -358,6 +380,15 @@ impl App {
                         Some(e) if errors.len() == 1 => self.err(format!("{summary}; failed: {e}")),
                         Some(e) => self.err(format!("{summary}; {} failed, first: {e}", errors.len())),
                     }
+                    if let Some(f) = &mut self.find {
+                        let gone: Vec<PathBuf> = self
+                            .entries
+                            .iter()
+                            .filter(|e| e.path.symlink_metadata().is_err())
+                            .map(|e| e.path.clone())
+                            .collect();
+                        f.prune(&gone);
+                    }
                     self.reload(last);
                 }
             }
@@ -417,7 +448,7 @@ impl App {
             Mode::Normal => self.key_normal(k),
             Mode::Help => self.key_help(k),
             Mode::Confirm => self.key_confirm(k),
-            Mode::Command | Mode::Filter | Mode::Rename | Mode::Create => self.key_cmdline(k),
+            Mode::Command | Mode::Filter | Mode::Find | Mode::Rename | Mode::Create => self.key_cmdline(k),
         }
         self.update_preview();
     }
@@ -576,6 +607,12 @@ impl App {
                 let vis = page.min(self.entries.len().saturating_sub(self.state.offset()));
                 self.move_to(self.state.offset() + vis.saturating_sub(1) / 2);
             }
+            KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace | KeyCode::Char('-')
+                if self.find.is_some() =>
+            {
+                self.exit_find()
+            }
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter if self.find.is_some() => self.jump_to_result(),
             KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace | KeyCode::Char('-') => {
                 for _ in 0..count {
                     self.parent();
@@ -619,6 +656,8 @@ impl App {
             KeyCode::Esc => {
                 if self.visual.is_some() {
                     self.visual = None;
+                } else if self.find.is_some() {
+                    self.exit_find();
                 } else if self.filter.is_some() {
                     self.filter = None;
                     self.rebuild(None);
@@ -651,6 +690,10 @@ impl App {
                 self.sort_rev = !self.sort_rev;
                 self.rebuild(None);
                 self.invalidate_preview();
+            }
+            KeyCode::Char('/') if self.find.is_some() => {
+                let q = self.find.as_ref().map(|f| f.query.clone()).unwrap_or_default();
+                self.enter_cmdline(Mode::Find, &q);
             }
             KeyCode::Char('/') => {
                 let f = self.filter.clone().unwrap_or_default();
@@ -759,6 +802,10 @@ impl App {
 
     fn toggle_hidden(&mut self) {
         self.show_hidden = !self.show_hidden;
+        if let Some(q) = self.find.as_ref().map(|f| f.query.clone()) {
+            // the walk skipped (or included) hidden files: search again
+            self.start_find(q);
+        }
         self.rebuild(None);
         self.invalidate_preview();
         self.info(if self.show_hidden { "showing hidden files" } else { "hiding hidden files" });
@@ -847,6 +894,15 @@ impl App {
         }
         match std::fs::rename(&e.path, &dest) {
             Ok(()) => {
+                if let Some(f) = &mut self.find {
+                    if let Some(mut ne) = Entry::from_path(dest.clone()) {
+                        ne.name = dest.strip_prefix(&f.root).unwrap_or(&dest).to_string_lossy().into_owned();
+                        let keep = ne.name.clone();
+                        f.replace(&e.path, ne);
+                        self.reload(Some(keep));
+                        return self.info(format!("renamed to {new}"));
+                    }
+                }
                 let keep = (dest.parent() == Some(&self.cwd))
                     .then(|| dest.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .flatten();
@@ -962,20 +1018,8 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let mode = self.mode;
         match k.code {
-            KeyCode::Esc => {
-                if mode == Mode::Filter {
-                    self.filter = None;
-                    self.rebuild(None);
-                }
-                self.mode = Mode::Normal;
-            }
-            KeyCode::Char('c') if ctrl => {
-                if mode == Mode::Filter {
-                    self.filter = None;
-                    self.rebuild(None);
-                }
-                self.mode = Mode::Normal;
-            }
+            KeyCode::Esc => self.cancel_line(mode),
+            KeyCode::Char('c') if ctrl => self.cancel_line(mode),
             KeyCode::Enter => {
                 self.mode = Mode::Normal;
                 let line = std::mem::take(&mut self.cmd);
@@ -993,6 +1037,11 @@ impl App {
                             self.rebuild(None);
                         }
                     }
+                    Mode::Find => {
+                        if line.trim().is_empty() {
+                            self.exit_find();
+                        }
+                    }
                     Mode::Rename => self.rename_to(&line),
                     Mode::Create => self.create(&line, false),
                     _ => {}
@@ -1000,11 +1049,7 @@ impl App {
             }
             KeyCode::Backspace => {
                 if self.cmd.is_empty() {
-                    if mode == Mode::Filter {
-                        self.filter = None;
-                        self.rebuild(None);
-                    }
-                    self.mode = Mode::Normal;
+                    self.cancel_line(mode);
                 } else if let Some(i) = self.prev_boundary() {
                     self.cmd.remove(i);
                     self.cmd_pos = i;
@@ -1058,11 +1103,26 @@ impl App {
                 self.set_cmdline(s);
             }
             KeyCode::Tab => self.complete(),
+            // `/` then `/`: switch from filtering this folder to finding below it
+            KeyCode::Char('/') if mode == Mode::Filter && self.cmd.is_empty() => {
+                self.filter = None;
+                self.start_find(String::new());
+                self.mode = Mode::Find;
+            }
             KeyCode::Char(c) if !ctrl => {
                 self.cmd.insert(self.cmd_pos, c);
                 self.cmd_pos += c.len_utf8();
             }
             _ => {}
+        }
+        if self.mode == Mode::Find && mode == Mode::Find {
+            if let Some(f) = &mut self.find {
+                if f.query != self.cmd {
+                    f.query = self.cmd.clone();
+                    self.rebuild(None);
+                    self.move_to(0);
+                }
+            }
         }
         if self.mode == Mode::Filter && mode == Mode::Filter {
             self.filter = (!self.cmd.is_empty()).then(|| self.cmd.clone());
@@ -1071,6 +1131,80 @@ impl App {
                 // jump to the first match, like incsearch
                 self.move_to(0);
             }
+        }
+    }
+
+    fn cancel_line(&mut self, mode: Mode) {
+        self.mode = Mode::Normal;
+        match mode {
+            Mode::Filter => {
+                self.filter = None;
+                self.rebuild(None);
+            }
+            Mode::Find => self.exit_find(),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ find
+
+    pub fn start_find(&mut self, query: String) {
+        let ignore = self.find_ignore.clone();
+        self.find = Some(Find::start(self.cwd.clone(), query, self.show_hidden, ignore));
+        self.visual = None;
+        self.entries.clear();
+        self.state = TableState::default();
+        self.rebuild(None);
+    }
+
+    pub fn exit_find(&mut self) {
+        if self.find.take().is_some() {
+            self.visual = None;
+            self.entries.clear();
+            self.state = TableState::default();
+            let keep = self.cursor_mem.get(&self.cwd).cloned();
+            self.rebuild(keep);
+        }
+    }
+
+    pub fn find_busy(&self) -> bool {
+        self.find.as_ref().is_some_and(|f| !f.done)
+    }
+
+    /// Called from the main loop: show what the walker has found so far,
+    /// at most ~6 times a second while it is still going.
+    pub fn poll_find(&mut self) {
+        let Some(f) = &mut self.find else { return };
+        if !f.done && self.find_shown.elapsed() < std::time::Duration::from_millis(150) {
+            return;
+        }
+        if f.poll() {
+            self.find_shown = std::time::Instant::now();
+            // stay on the first result while results stream in, unless the user moved
+            let at_top = self.cur() == 0;
+            self.rebuild(None);
+            if at_top {
+                self.move_to(0);
+            }
+            self.update_preview();
+        }
+    }
+
+    /// l / Enter on a find result: go into a folder, or to a file's folder with the cursor on it.
+    fn jump_to_result(&mut self) {
+        let Some(e) = self.current().cloned() else { return };
+        let (dir, focus) = if e.is_dir {
+            (e.path.clone(), None)
+        } else {
+            let dir = e.path.parent().map(Path::to_path_buf).unwrap_or(self.cwd.clone());
+            (dir, e.path.file_name().map(|n| n.to_string_lossy().into_owned()))
+        };
+        self.find = None;
+        if let Some(name) = focus {
+            self.cursor_mem.insert(dir.clone(), name);
+        }
+        if !self.cd(&dir, true) {
+            self.rebuild(None);
         }
     }
 
@@ -1238,6 +1372,12 @@ impl App {
                 self.filter = (!arg.is_empty()).then(|| arg.to_string());
                 self.rebuild(None);
             }
+            "find" | "fd" | "fi" => {
+                self.start_find(arg.to_string());
+                if arg.is_empty() {
+                    self.enter_cmdline(Mode::Find, "");
+                }
+            }
             "h" | "help" => {
                 self.help_scroll = 0;
                 self.mode = Mode::Help;
@@ -1249,6 +1389,10 @@ impl App {
     fn set_option(&mut self, a: &str) -> Result<(), String> {
         if let Some((k, v)) = a.split_once('=') {
             return match k {
+                "findignore" | "fi" => {
+                    self.find_ignore = v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+                    Ok(())
+                }
                 "sort" => {
                     self.sort = Sort::parse(v).ok_or(format!("sort by: name, time, size or ext, not {v}"))?;
                     Ok(())

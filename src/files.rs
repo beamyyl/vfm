@@ -59,14 +59,16 @@ impl Entry {
     }
 
     pub fn hidden(&self) -> bool {
-        self.name.starts_with('.')
+        self.name.rsplit('/').next().is_some_and(|b| b.starts_with('.'))
     }
 
     pub fn ext(&self) -> &str {
         if self.is_dir {
             return "";
         }
-        match self.name.rsplit_once('.') {
+        // find results are named by relative path: look at the last part
+        let base = self.name.rsplit('/').next().unwrap_or(&self.name);
+        match base.rsplit_once('.') {
             Some((stem, ext)) if !stem.is_empty() => ext,
             _ => "",
         }

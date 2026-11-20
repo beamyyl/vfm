@@ -67,6 +67,7 @@ vf() { local t; t=$(mktemp); vfm --choosedir "$t" "$@"; local d; d=$(cat "$t"); 
 | `V` | visual select, then `y` `d` `D`, or `Space` to add it to the selection |
 | `*` / `u` `Esc` | invert / clear the selection |
 | `/` | filter by name (smartcase); `Esc` clears |
+| `//` `:find [query]` | find files and folders anywhere below this folder (see below) |
 | `.` `zh` / `zp` | toggle hidden files / preview pane |
 | `s` `S` | cycle sort (name, time, size, ext) / reverse |
 | `Ctrl-g` | file info |
@@ -74,6 +75,21 @@ vf() { local t; t=$(mktemp); vfm --choosedir "$t" "$@"; local d; d=$(cat "$t"); 
 
 Copy, move and delete run in the background, so the UI stays responsive on big folders. The listing
 refreshes on its own when files change outside vfm.
+
+### Finding files
+
+`//` (a second `/` in the filter prompt) searches every folder below the current one as you type. The
+match is fuzzy (`vfmapp` finds `vfm/src/app.rs`). Matches in the file name rank above matches in the folder
+path, and shallow files rank above deep ones. Space-separated words must all match, and an uppercase letter
+makes the search case-sensitive.
+
+The results work like a normal listing: preview, `yy` `dd` `D` `r` `e` `o`, `Space` and `V` all act on
+them. `l`/`Enter` goes to the match: into a folder, or to a file's folder with the cursor on the file. `/`
+edits the query, and `h`/`Esc` goes back to the folder.
+
+Hidden files are searched only when they are shown (`.`). The search skips `node_modules`, `__pycache__`
+and build caches (folders with a `CACHEDIR.TAG`, like cargo's `target/`). It stops after 300,000
+entries. Change the skipped names with `:set findignore=node_modules,dist`.
 
 ### Commands
 
@@ -85,6 +101,7 @@ refreshes on its own when files change outside vfm.
 :!cmd                          shell command: % is the quoted file under the cursor,
                                $f the file, $fs the selection (one per line)
 :sh                            a shell in this folder; exit to come back
+:find [query]                  fuzzy-find below this folder (same as //)
 :sort name|time|size|ext
 :set hidden preview dirsfirst reverse sort=time     (noX turns off, X! toggles)
 ```

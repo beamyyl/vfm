@@ -1,5 +1,6 @@
 mod app;
 mod files;
+mod find;
 mod ui;
 
 use std::{
@@ -70,7 +71,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> anyhow::Result
     app.update_preview();
     loop {
         terminal.draw(|f| ui::draw(f, app))?;
-        if event::poll(Duration::from_millis(250))? {
+        // poll faster while // results are still streaming in
+        let wait = if app.find_busy() { 40 } else { 250 };
+        if event::poll(Duration::from_millis(wait))? {
             // handle everything that is queued before drawing again
             loop {
                 if let Event::Key(k) = event::read()? {
@@ -84,6 +87,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> anyhow::Result
             }
         }
         app.poll_jobs();
+        app.poll_find();
         if last_check.elapsed() >= Duration::from_secs(1) {
             app.check_changed();
             last_check = Instant::now();

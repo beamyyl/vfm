@@ -78,6 +78,19 @@ fn display_name(e: &Entry) -> String {
     if e.is_dir { format!("{}/", e.name) } else { e.name.clone() }
 }
 
+/// Keep the end of `s` (the part nearest the file name) within `max` columns.
+fn shorten_left(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    if max < 4 {
+        return String::new();
+    }
+    let tail: String = s.chars().skip(n - (max - 1)).collect();
+    format!("…{tail}")
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -88,18 +101,41 @@ fn now() -> i64 {
 fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
     app.page_height = area.height.saturating_sub(2) as usize;
 
-    let mut title = vec![Span::styled(" Files ", Style::new().fg(ACCENT).bold())];
-    if let Some(flt) = &app.filter {
-        title.push(Span::styled(format!("/{flt} "), Style::new().fg(Color::Yellow)));
+    let mut title = vec![];
+    let mut right;
+    if let Some(find) = &app.find {
+        title.push(Span::styled(" Find ", Style::new().fg(ACCENT).bold()));
+        title.push(Span::styled(format!("//{} ", find.query), Style::new().fg(Color::Yellow)));
+        let shown = if find.matches > app.entries.len() {
+            format!("top {} of {}", app.entries.len(), find.matches)
+        } else {
+            find.matches.to_string()
+        };
+        right = format!(" {shown} matches in {} ", find.searched());
+        if !find.done {
+            right = format!(" searching…{right}");
+        } else if find.truncated() {
+            right = format!(" stopped early ·{right}");
+        }
+    } else {
+        title.push(Span::styled(" Files ", Style::new().fg(ACCENT).bold()));
+        if let Some(flt) = &app.filter {
+            title.push(Span::styled(format!("/{flt} "), Style::new().fg(Color::Yellow)));
+        }
+        right = format!(" sort: {}{} ", app.sort.label(), if app.sort_rev { " ↑" } else { "" });
     }
-    let mut right = format!(" sort: {}{} ", app.sort.label(), if app.sort_rev { " ↑" } else { "" });
     if app.show_hidden {
         right = format!(" hidden ·{right}");
     }
     let blk = block(Line::from(title)).title(Line::from(right).right_aligned().fg(DIM));
 
     if app.entries.is_empty() {
-        let msg = if app.filter.is_some() { "No matches.  Esc to clear the filter." } else { "Empty folder." };
+        let msg = match &app.find {
+            Some(f) if !f.done => "Searching…",
+            Some(_) => "Nothing found.  Esc to go back.",
+            None if app.filter.is_some() => "No matches.  Esc to clear the filter.",
+            None => "Empty folder.",
+        };
         let inner = blk.inner(area);
         f.render_widget(blk, area);
         let inner = Rect { y: inner.y + inner.height / 3, height: inner.height - inner.height / 3, ..inner };
@@ -110,6 +146,8 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
     let now = now();
     let vis = app.visual_range();
     let wide = area.width >= 50;
+    // width of the name column: borders, marker, size, time and the gaps between them
+    let name_w = (area.width as usize).saturating_sub(2 + 1 + 6 + 2 + if wide { 13 } else { 0 });
     let rows: Vec<Row> = app
         .entries
         .iter()
@@ -125,7 +163,15 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
             if sel {
                 name_style = name_style.fg(Color::Yellow);
             }
-            let mut name = vec![Span::styled(display_name(e), name_style)];
+            // find results: dim folder part, then the name
+            let mut name = match e.name.rsplit_once('/') {
+                Some((dir, _)) if app.find.is_some() => {
+                    let base = display_name(e)[dir.len() + 1..].to_string();
+                    let dir = shorten_left(&format!("{dir}/"), name_w.saturating_sub(base.chars().count()));
+                    vec![Span::styled(dir, Style::new().fg(DIM)), Span::styled(base, name_style)]
+                }
+                _ => vec![Span::styled(display_name(e), name_style)],
+            };
             if e.is_link {
                 name.push(Span::styled(" →", Style::new().fg(DIM)));
             }
@@ -194,6 +240,8 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         _ if app.visual.is_some() => ("VISUAL", Color::Magenta),
         Mode::Command => ("COMMAND", Color::Yellow),
         Mode::Filter => ("FILTER", Color::Yellow),
+        Mode::Find => ("FIND", Color::Yellow),
+        _ if app.find.is_some() => ("FIND", ACCENT),
         Mode::Rename | Mode::Create => ("INSERT", Color::Green),
         _ => ("NORMAL", ACCENT),
     };
@@ -248,6 +296,7 @@ fn draw_cmdline(f: &mut Frame, app: &App, area: Rect) {
     let prompt = match app.mode {
         Mode::Command => ":",
         Mode::Filter => "/",
+        Mode::Find => "//",
         Mode::Rename => "rename: ",
         Mode::Create => "new (end with / for a folder): ",
         Mode::Confirm => {
@@ -308,6 +357,8 @@ const HELP: &[(&str, &str)] = &[
     ("", ""),
     ("", "View"),
     ("/", "filter by name (smartcase); Esc clears"),
+    ("//  :find [q]", "fuzzy-find in all folders below this one"),
+    (" ", "in results: l/Enter goes there, h/Esc back, / edits"),
     (". zh", "toggle hidden files"),
     ("zp", "toggle preview pane"),
     ("s S", "cycle sort / reverse"),
@@ -322,6 +373,7 @@ const HELP: &[(&str, &str)] = &[
     (":sh", "open a shell here"),
     (":set hidden preview dirsfirst reverse sort=time", "options (no…, …! to toggle)"),
     (":sort name|time|size|ext", "sort"),
+    (":set findignore=a,b", "folders // skips (node_modules,__pycache__)"),
     ("q ZZ :q", "quit"),
 ];
 
