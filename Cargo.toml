@@ -1,0 +1,11 @@
+[package]
+name = "vfm"
+version = "0.1.0"
+edition = "2024"
+description = "A vim-like terminal file manager"
+
+[dependencies]
+anyhow = "1.0.104"
+dirs = "7.0.0"
+libc = "0.2.191"
+ratatui = "0.30"

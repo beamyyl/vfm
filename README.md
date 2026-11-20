@@ -1,0 +1,103 @@
+# vfm
+
+A vim-like terminal file manager, built on [ratatui](https://ratatui.rs). A sibling of vtorrent: same keys,
+same look.
+
+## Install
+
+```sh
+sudo make clean install       # system-wide: /usr/bin, plus a menu entry and icon
+make install                  # just for you: ~/.local
+make uninstall                # (sudo make uninstall for the system-wide one)
+```
+
+`make help` lists every target. Building needs a Rust toolchain (edition 2024).
+
+## Usage
+
+```sh
+vfm                     # open in the current folder
+vfm ~/Downloads         # open a folder
+vfm notes.txt           # open its folder with the cursor on it
+```
+
+Press `?` inside the app for the full keymap.
+
+### cd on exit
+
+`--choosedir FILE` writes the folder you quit in to FILE, so your shell can follow you there. For fish,
+in `~/.config/fish/functions/vf.fish`:
+
+```fish
+function vf
+    set -l tmp (mktemp)
+    vfm --choosedir $tmp $argv
+    set -l dir (cat $tmp); rm -f $tmp
+    test -n "$dir" -a -d "$dir"; and cd $dir
+end
+```
+
+For bash or zsh:
+
+```sh
+vf() { local t; t=$(mktemp); vfm --choosedir "$t" "$@"; local d; d=$(cat "$t"); rm -f "$t"; [ -d "$d" ] && cd "$d"; }
+```
+
+### Keys
+
+| Keys | Action |
+| --- | --- |
+| `j` `k` `↓` `↑` (with counts: `5j`) | move |
+| `gg` `G` `{n}G` `:{n}` | top / bottom / line n |
+| `Ctrl-d` `Ctrl-u` `Ctrl-f` `Ctrl-b` `H` `M` `L` | page / screen moves |
+| `l` `Enter` `→` | open folder, or open a file with its default app |
+| `h` `←` `Backspace` `-` | parent folder (the cursor lands on the folder you left) |
+| `Ctrl-o` `Tab` | back / forward through folders you visited |
+| `~` `gh` `g/` `gd` `gc` | home / root / Downloads / ~/.config |
+| `m{a-z}` `'{a-z}` `''` | set mark, jump to mark, previous folder |
+| `yy` `dd` `x` (`3yy`) | yank (copy) / cut |
+| `p` | paste into this folder (`name_1.ext` if the name is taken) |
+| `D` `Delete` `:rm` | delete permanently (asks first) |
+| `r` / `cw` | rename, keeping / clearing the old name |
+| `a` | new file; end the name with `/` for a folder (`a/b/` makes both) |
+| `e` | edit in `$VISUAL` / `$EDITOR` |
+| `o` | open with the default app (xdg-open) |
+| `yp` `yn` `yd` | copy path / name / folder path to the clipboard (wl-copy, xclip, xsel, else OSC 52) |
+| `Space` | select, move down |
+| `V` | visual select, then `y` `d` `D`, or `Space` to add it to the selection |
+| `*` / `u` `Esc` | invert / clear the selection |
+| `/` | filter by name (smartcase); `Esc` clears |
+| `.` `zh` / `zp` | toggle hidden files / preview pane |
+| `s` `S` | cycle sort (name, time, size, ext) / reverse |
+| `Ctrl-g` | file info |
+| `q` `ZZ` `:q` | quit |
+
+Copy, move and delete run in the background, so the UI stays responsive on big folders. The listing
+refreshes on its own when files change outside vfm.
+
+### Commands
+
+```
+:cd <dir>   :cd -              Tab completes paths
+:mkdir <dir>   :touch <file>
+:mv <name>                     rename/move the file under the cursor
+:e [file]                      edit (on a folder: go there)
+:!cmd                          shell command: % is the quoted file under the cursor,
+                               $f the file, $fs the selection (one per line)
+:sh                            a shell in this folder; exit to come back
+:sort name|time|size|ext
+:set hidden preview dirsfirst reverse sort=time     (noX turns off, X! toggles)
+```
+
+`Ctrl-w`, `Ctrl-u`, `Ctrl-b`/`Ctrl-e` and `↑`/`↓` history work on the command line.
+
+## Settings
+
+`~/.config/vfm/vfmrc` holds ex commands run at startup, one per line:
+
+```vim
+set hidden
+set sort=time
+" nopreview gives the list the whole width
+set nopreview
+```

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=vfm
+GenericName=File Manager
+Comment=Vim-like terminal file manager
+Exec=@BINDIR@/vfm %f
+Icon=vfm
+Terminal=true
+Categories=System;FileTools;FileManager;ConsoleOnly;
+Keywords=files;folder;explorer;vim;
+StartupNotify=false
