@@ -67,7 +67,7 @@ pub struct External {
 }
 
 const COMMANDS: &[&str] = &[
-    "back", "cd", "delete", "edit", "filter", "find", "help", "mkdir", "mv", "open", "paste", "quit", "rename",
+    "back", "cd", "delete", "edit", "filter", "find", "forward", "help", "mkdir", "mv", "open", "paste", "quit", "rename",
     "rm", "set", "shell", "sort", "touch", "undo",
 ];
 
@@ -113,7 +113,7 @@ pub struct App {
     pub confirm_prompt: String,
     /// newest last
     undo: Vec<(UndoOp, String)>,
-    /// folders `U` returns to: where you were before each :cd, mark, gh, // jump...
+    /// folders `''` returns to: where you were before each :cd, mark, gh, // jump...
     jumps: Vec<PathBuf>,
     /// added to the message when the running undo finishes
     undo_note: Option<String>,
@@ -682,7 +682,8 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('U') => self.jump_back(),
+            // a file manager's Back button: every folder you were in, h/l steps included
+            KeyCode::Char('U') => self.history_back(),
             KeyCode::Char('*') => {
                 // invert the selection in this folder
                 for e in &self.entries {
@@ -918,14 +919,14 @@ impl App {
         }
     }
 
-    /// `U`: back to the folder you were in before the last jump.
+    /// `''`: back to the folder you were in before the last jump.
     fn jump_back(&mut self) {
         while let Some(p) = self.jumps.pop() {
             if p != self.cwd && self.cd(&p, true) {
                 return self.info(format!("back to {}", tilde(&self.cwd)));
             }
         }
-        self.err("no earlier jump to go back to (U goes back past :cd, marks, gh, // and the like)");
+        self.err("no earlier jump to go back to ('' goes back past :cd, marks, gh, // and the like)");
     }
 
     fn history_back(&mut self) {
@@ -1463,14 +1464,15 @@ impl App {
             "q" | "q!" | "quit" | "qa" | "qa!" | "wq" | "x" => self.should_quit = true,
             "cd" => match arg {
                 "" => self.cd_home(),
-                // like the shell's cd -: back to where you were before the last jump
-                "-" => self.jump_back(),
+                // like the shell's cd -: the folder you were in before this one
+                "-" => self.history_back(),
                 _ => {
                     let p = self.resolve(arg);
                     self.jump(&p);
                 }
             },
-            "U" | "back" => self.jump_back(),
+            "U" | "back" => self.history_back(),
+            "forward" | "fwd" => self.history_fwd(),
             "u" | "un" | "undo" => self.undo(),
             "e" | "edit" => {
                 if arg.is_empty() {

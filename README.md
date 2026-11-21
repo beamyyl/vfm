@@ -52,10 +52,10 @@ vf() { local t; t=$(mktemp); vfm --choosedir "$t" "$@"; local d; d=$(cat "$t"); 
 | `Ctrl-d` `Ctrl-u` `Ctrl-f` `Ctrl-b` `H` `M` `L` | page / screen moves |
 | `l` `Enter` `→` | open folder, or open a file with its default app |
 | `h` `←` `Backspace` `-` | parent folder (the cursor lands on the folder you left) |
-| `Ctrl-o` `Tab` | back / forward through folders you visited |
+| `U` `Ctrl-o` / `Tab` | back / forward through every folder you were in, like a file manager's Back button |
 | `~` `gh` `g/` `gd` `gc` | home / root / Downloads / ~/.config |
 | `m{a-z}` `'{a-z}` | set mark, jump to mark |
-| `U` `''` `:cd -` `:back` | back to the folder you were in before the last jump (see below) |
+| `''` | back to the folder you were in before the last jump (see below) |
 | `yy` `dd` `x` (`3yy`) | yank (copy) / cut |
 | `p` | paste into this folder (`name_1.ext` if the name is taken) |
 | `u` `:undo` (`3u`) | undo the last paste (copy or move), rename or new file (see below) |
@@ -90,10 +90,13 @@ refreshes on its own when files change outside vfm.
 
 Deleting with `D` is permanent and can't be undone.
 
-`U` undoes a *jump* instead: it takes you back to the folder you were in before your last `:cd`,
+`U` is the Back button: it returns to the folder you were in before this one, one step per press,
+whether you got here with `h`/`l`, `:cd` or anything else. `Tab` (or `Ctrl-i`) goes forward again;
+`Ctrl-o`, `:back` and `:cd -` are the same as `U`, `:forward` the same as `Tab`.
+
+`''` skips the small steps: it goes back to where you were before your last *jump*, meaning a `:cd`,
 mark, `~`/`gh`/`g/`/`gd`/`gc`, `:e <folder>` or `//` result, however many `h`/`l` steps you took
-after it. Press it again to go further back. `''` and `:cd -` do the same. `Ctrl-o`/`Tab` still step
-back and forward through every folder you visited.
+after it.
 
 ### Finding files
 
@@ -122,7 +125,7 @@ entries. Change the skipped names with `:set findignore=node_modules,dist`.
 :sh                            a shell in this folder; exit to come back
 :find [query]                  fuzzy-find below this folder (same as //)
 :undo  :u                      undo the last paste, rename or new file
-:back  :U  :cd -               back to the folder before the last jump
+:back  :cd -   :forward        back / forward through the folders you were in (U / Tab)
 :sort name|time|size|ext
 :set hidden preview dirsfirst reverse sort=time     (noX turns off, X! toggles)
 ```
