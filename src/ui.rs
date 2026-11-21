@@ -318,6 +318,11 @@ fn draw_cmdline(f: &mut Frame, app: &App, area: Rect) {
     let mut spans = vec![Span::raw(format!("{prompt}{}", app.cmd))];
     if let Some((msg, false)) = &app.message {
         spans.push(Span::styled(format!("    {msg}"), Style::new().fg(DIM)));
+    } else if app.mode == Mode::Find {
+        spans.push(Span::styled(
+            "    ↑↓ pick · Tab go to its folder · Enter browse results",
+            Style::new().fg(DIM),
+        ));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
     f.set_cursor_position((x, area.y));
@@ -360,7 +365,8 @@ const HELP: &[(&str, &str)] = &[
     ("", "View"),
     ("/", "filter by name (smartcase); Esc clears"),
     ("//  :find [q]", "fuzzy-find in all folders below this one"),
-    (" ", "in results: l/Enter goes there, h/Esc back, / edits"),
+    (" ", "while typing: ↑↓ pick, Tab go to its folder"),
+    (" ", "in results: l/Enter open, gf go to its folder, h/Esc back"),
     (". zh", "toggle hidden files"),
     ("zp", "toggle preview pane"),
     ("s S", "cycle sort / reverse"),

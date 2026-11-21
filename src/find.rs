@@ -195,7 +195,9 @@ fn fuzzy(s: &str, term: &str) -> Option<i64> {
     // a plain substring is the best kind of match
     let substring = s.find(term).map(|pos| {
         let prev = s[..pos].chars().next_back();
-        term.chars().count() as i64 * 22 + if is_boundary(prev) { 25 } else { 0 }
+        // starting the whole name ("opsec" in "opsec.txt") beats starting a later word
+        term.chars().count() as i64 * 22
+            + if pos == 0 { 40 } else if is_boundary(prev) { 25 } else { 0 }
     });
     if substring.is_some() {
         return substring;
@@ -244,6 +246,8 @@ mod tests {
         assert_eq!(rank(&c, "srcapp"), ["src/app.rs"]);
         assert_eq!(rank(&c, "pie txt"), ["assets/apple/pie.txt"]);
         assert!(rank(&c, "zzz").is_empty());
+        // a name that starts with the query beats one with it in the middle, even if deeper
+        assert_eq!(rank(&["top-opsec.md", "Downloads/stuff/opsec.txt"], "opsec")[0], "Downloads/stuff/opsec.txt");
         // shallower wins between equal names
         assert_eq!(rank(&["a/b/c/readme.md", "readme.md"], "readme")[0], "readme.md");
     }

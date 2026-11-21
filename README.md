@@ -106,8 +106,12 @@ path, and shallow files rank above deep ones. Space-separated words must all mat
 makes the search case-sensitive.
 
 The results work like a normal listing: preview, `yy` `dd` `D` `r` `e` `o`, `Space` and `V` all act on
-them. `l`/`Enter` goes to the match: into a folder, or to a file's folder with the cursor on the file. `/`
-edits the query, and `h`/`Esc` goes back to the folder.
+them. `l`/`Enter` opens the match: into a folder, or to a file's folder with the cursor on the file.
+`gf` always goes to the folder the match is in, with the cursor on it (for folders too). `/` edits the
+query, and `h`/`Esc` goes back to the folder.
+
+You don't have to leave the prompt for that: while typing, `↑`/`↓` (or `Ctrl-p`/`Ctrl-n`) pick a result
+and `Tab` takes you straight to its folder. So `//opsec` `Tab` lands you next to `opsec.txt`.
 
 Hidden files are searched only when they are shown (`.`). The search skips `node_modules`, `__pycache__`
 and build caches (folders with a `CACHEDIR.TAG`, like cargo's `target/`). It stops after 300,000

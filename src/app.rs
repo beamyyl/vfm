@@ -552,6 +552,8 @@ impl App {
                 ('g', 'h') | ('g', '~') => self.cd_home(),
                 ('g', '/' | 'r') => self.jump(Path::new("/")),
                 ('g', 'd') => self.cd_xdg("Downloads"),
+                ('g', 'f') if self.find.is_some() => self.jump_to_result(false),
+                ('g', 'f') => self.err("gf goes to where a // result is; search with // first"),
                 ('g', 'c') => {
                     let p = dirs::config_dir().unwrap_or_default();
                     self.jump(&p);
@@ -648,7 +650,7 @@ impl App {
             {
                 self.exit_find()
             }
-            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter if self.find.is_some() => self.jump_to_result(),
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter if self.find.is_some() => self.jump_to_result(true),
             KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace | KeyCode::Char('-') => {
                 for _ in 0..count {
                     self.parent();
@@ -1252,6 +1254,15 @@ impl App {
                 self.cmd.drain(start..self.cmd_pos);
                 self.cmd_pos = start;
             }
+            // in the // prompt: pick a result without leaving it, or go to its folder
+            KeyCode::Up if mode == Mode::Find => self.move_by(-1),
+            KeyCode::Down if mode == Mode::Find => self.move_by(1),
+            KeyCode::Char('p') if ctrl && mode == Mode::Find => self.move_by(-1),
+            KeyCode::Char('n') if ctrl && mode == Mode::Find => self.move_by(1),
+            KeyCode::Tab if mode == Mode::Find => {
+                self.mode = Mode::Normal;
+                self.jump_to_result(false);
+            }
             KeyCode::Up | KeyCode::Down if mode == Mode::Command => {
                 if self.history.is_empty() {
                     return;
@@ -1357,28 +1368,37 @@ impl App {
     }
 
     /// l / Enter on a find result: go into a folder, or to a file's folder with the cursor on it.
-    fn jump_to_result(&mut self) {
+    /// `into`: a folder result opens the folder itself (l / Enter). Otherwise
+    /// (gf, Tab in the // prompt) go to the folder that holds the result, for
+    /// files and folders alike.
+    fn jump_to_result(&mut self, into: bool) {
         let Some(e) = self.current().cloned() else { return };
-        let (dir, focus) = if e.is_dir {
+        let (dir, focus) = if into && e.is_dir {
             (e.path.clone(), None)
         } else {
             let dir = e.path.parent().map(Path::to_path_buf).unwrap_or(self.cwd.clone());
             (dir, e.path.file_name().map(|n| n.to_string_lossy().into_owned()))
         };
         self.find = None;
-        // don't let cd remember the result's relative name as this folder's cursor
-        let here = self.cursor_mem.get(&self.cwd).cloned();
-        self.entries.clear();
-        if let Some(name) = here {
-            self.entries.extend(self.listing.iter().find(|e| e.name == name).cloned());
-        }
-        if let Some(name) = focus {
-            self.cursor_mem.insert(dir.clone(), name);
-        }
+        // with no entries, cd won't remember a result's relative path as this folder's
+        // cursor; keep what it had remembered before the search instead
         let from = self.cwd.clone();
+        let here = self.cursor_mem.get(&from).cloned();
+        self.entries.clear();
+        if let Some(name) = &focus {
+            self.cursor_mem.insert(dir.clone(), name.clone());
+        }
         self.jump(&dir);
-        if self.cwd == from {
-            self.rebuild(None);
+        if self.cwd != from {
+            if let Some(name) = here {
+                self.cursor_mem.insert(from, name);
+            }
+        } else {
+            // the result was right here: cd re-listed, now put the cursor on it
+            self.rebuild(focus);
+        }
+        if !into || !e.is_dir {
+            self.info(format!("{} is in {}", e.name.rsplit('/').next().unwrap_or(&e.name), tilde(&self.cwd)));
         }
     }
 
