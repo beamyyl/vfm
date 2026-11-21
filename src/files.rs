@@ -315,15 +315,30 @@ pub enum Job {
     Copy(Vec<PathBuf>, PathBuf),
     Move(Vec<PathBuf>, PathBuf),
     Delete(Vec<PathBuf>),
+    /// undo of a move: (where it is now, where it goes back to)
+    MoveBack(Vec<(PathBuf, PathBuf)>),
+    /// undo of a copy: delete the copies
+    RemoveCopies(Vec<PathBuf>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    Copy,
+    Move,
+    Delete,
+    Undo,
 }
 
 pub enum JobMsg {
     Progress(String),
     Done {
+        kind: JobKind,
         summary: String,
         errors: Vec<String>,
         /// name of the last item created in the destination, to put the cursor on
         last: Option<String>,
+        /// (source, where it ended up) for every item that worked
+        pairs: Vec<(PathBuf, PathBuf)>,
     },
 }
 
@@ -335,38 +350,51 @@ pub fn spawn(job: Job, tx: Sender<JobMsg>) {
 }
 
 fn run(job: Job, tx: &Sender<JobMsg>) -> JobMsg {
-    let (verb, done_verb, items) = match &job {
-        Job::Copy(v, _) => ("copying", "copied", v.clone()),
-        Job::Move(v, _) => ("moving", "moved", v.clone()),
-        Job::Delete(v) => ("deleting", "deleted", v.clone()),
+    let (kind, verb, done_verb) = match &job {
+        Job::Copy(..) => (JobKind::Copy, "copying", "copied"),
+        Job::Move(..) => (JobKind::Move, "moving", "moved"),
+        Job::Delete(_) => (JobKind::Delete, "deleting", "deleted"),
+        Job::MoveBack(_) => (JobKind::Undo, "undoing", "undo: moved back"),
+        Job::RemoveCopies(_) => (JobKind::Undo, "undoing", "undo: removed copy"),
+    };
+    let items: Vec<(PathBuf, Option<PathBuf>)> = match &job {
+        Job::Copy(v, _) | Job::Move(v, _) | Job::Delete(v) | Job::RemoveCopies(v) => {
+            v.iter().map(|p| (p.clone(), None)).collect()
+        }
+        Job::MoveBack(v) => v.iter().map(|(a, b)| (a.clone(), Some(b.clone()))).collect(),
     };
     let total = items.len();
     let mut errors = vec![];
+    let mut pairs = vec![];
     let mut last = None;
-    let mut ok = 0;
-    for (i, src) in items.iter().enumerate() {
+    for (i, (src, to)) in items.iter().enumerate() {
         let _ = tx.send(JobMsg::Progress(format!("{verb} {}/{total}", i + 1)));
         let name = src.file_name().unwrap_or(OsStr::new("?"));
-        let res = match &job {
-            Job::Copy(_, dir) => copy_into(src, dir),
-            Job::Move(_, dir) => move_into(src, dir),
-            Job::Delete(_) => delete(src).map(|_| None),
+        let res = match (&job, to) {
+            (Job::Copy(_, dir), _) => copy_into(src, dir),
+            (Job::Move(_, dir), _) => move_into(src, dir),
+            (Job::MoveBack(_), Some(to)) => move_path(src, to).map(|_| Some(to.clone())),
+            _ => delete(src).map(|_| None),
         };
         match res {
             Ok(dest) => {
-                ok += 1;
                 if let Some(d) = dest {
                     last = d.file_name().map(|n| n.to_string_lossy().into_owned());
+                    pairs.push((src.clone(), d));
+                } else {
+                    pairs.push((src.clone(), src.clone()));
                 }
             }
             Err(e) => errors.push(format!("{}: {e}", name.to_string_lossy())),
         }
     }
+    let ok = pairs.len();
     let summary = match (ok, &items[..]) {
-        (1, [p]) => format!("{done_verb} '{}'", p.file_name().unwrap_or_default().to_string_lossy()),
+        (1, [(p, _)]) => format!("{done_verb} '{}'", p.file_name().unwrap_or_default().to_string_lossy()),
+        _ if matches!(job, Job::RemoveCopies(_)) => format!("undo: removed {ok} copies"),
         _ => format!("{done_verb} {ok} items"),
     };
-    JobMsg::Done { summary, errors, last }
+    JobMsg::Done { kind, summary, errors, last, pairs }
 }
 
 /// `dir/name`, or `dir/name_1.ext`, `dir/name_2.ext`... if that is taken.
@@ -409,15 +437,40 @@ fn move_into(src: &Path, dir: &Path) -> Result<Option<PathBuf>, String> {
     }
     check_not_inside(src, dir)?;
     let dest = unique_dest(dir, src.file_name().ok_or("no file name")?);
-    match fs::rename(src, &dest) {
-        Ok(()) => Ok(Some(dest)),
+    move_path(src, &dest)?;
+    Ok(Some(dest))
+}
+
+/// Move `src` to exactly `dest`, which must not exist yet.
+pub fn move_path(src: &Path, dest: &Path) -> Result<(), String> {
+    if src.symlink_metadata().is_err() {
+        return Err("it is gone".into());
+    }
+    if dest.symlink_metadata().is_ok() {
+        return Err(format!("{} is in the way", dest.display()));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| err_str(&e))?;
+    }
+    match fs::rename(src, dest) {
+        Ok(()) => Ok(()),
         // another filesystem: copy, then remove the original
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
-            copy_recursive(src, &dest).map_err(|e| err_str(&e))?;
-            delete(src)?;
-            Ok(Some(dest))
+            copy_recursive(src, dest).map_err(|e| err_str(&e))?;
+            delete(src)
         }
         Err(e) => Err(err_str(&e)),
+    }
+}
+
+/// True if `p` holds nothing but empty folders and, at most, the empty file `made`:
+/// the state `a` / `:mkdir` / `:touch` left it in.
+pub fn untouched(p: &Path, made: Option<&Path>) -> bool {
+    let Ok(m) = fs::symlink_metadata(p) else { return true };
+    if m.is_dir() {
+        fs::read_dir(p).is_ok_and(|rd| rd.flatten().all(|e| untouched(&e.path(), made)))
+    } else {
+        Some(p) == made && m.len() == 0
     }
 }
 
@@ -489,6 +542,19 @@ mod tests {
         assert_eq!(m, b.join("sub_1"));
         assert!(!a.join("sub").exists());
         assert!(move_into(&b.join("y.txt"), &b).is_err());
+
+        // undo helpers
+        assert!(move_path(&b.join("sub_1"), &a.join("sub")).is_ok());
+        assert!(a.join("sub/x.txt").exists());
+        assert!(move_path(&b.join("y.txt"), &a.join("y.txt")).is_err(), "target in the way");
+        assert!(move_path(&b.join("nope"), &a.join("nope")).is_err(), "source gone");
+        fs::create_dir_all(base.join("new/deeper")).unwrap();
+        assert!(untouched(&base.join("new"), None));
+        fs::write(base.join("new/deeper/f"), "").unwrap();
+        assert!(untouched(&base.join("new"), Some(&base.join("new/deeper/f"))));
+        assert!(!untouched(&base.join("new"), None), "someone else's file");
+        fs::write(base.join("new/deeper/f"), "data").unwrap();
+        assert!(!untouched(&base.join("new"), Some(&base.join("new/deeper/f"))), "file has content");
 
         delete(&base).unwrap();
         assert!(!base.exists());

@@ -12,7 +12,7 @@ use ratatui::{
     widgets::TableState,
 };
 
-use crate::files::{self, Entry, Job, JobMsg, Preview, Sort};
+use crate::files::{self, Entry, Job, JobKind, JobMsg, Preview, Sort};
 use crate::find::Find;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +43,20 @@ pub struct Register {
     pub paths: Vec<PathBuf>,
 }
 
+/// A file change `u` can reverse.
+pub enum UndoOp {
+    /// pasted copies: (original, copy, the copy's mtime right after copying)
+    Copy(Vec<(PathBuf, PathBuf, Option<SystemTime>)>),
+    /// pasted moves: (from, to)
+    Move(Vec<(PathBuf, PathBuf)>),
+    Rename { from: PathBuf, to: PathBuf },
+    /// `a` / `:mkdir` / `:touch`: the topmost folder or file that was made, and the file itself
+    Create { top: PathBuf, file: Option<PathBuf> },
+}
+
+/// How many changes `u` remembers.
+const UNDO_LEVELS: usize = 100;
+
 /// A program to run in the terminal while the UI is suspended.
 pub struct External {
     pub program: String,
@@ -53,8 +67,8 @@ pub struct External {
 }
 
 const COMMANDS: &[&str] = &[
-    "cd", "delete", "edit", "filter", "find", "help", "mkdir", "mv", "open", "paste", "quit", "rename",
-    "rm", "set", "shell", "sort", "touch",
+    "back", "cd", "delete", "edit", "filter", "find", "help", "mkdir", "mv", "open", "paste", "quit", "rename",
+    "rm", "set", "shell", "sort", "touch", "undo",
 ];
 
 pub struct App {
@@ -97,6 +111,12 @@ pub struct App {
     job_rx: mpsc::Receiver<JobMsg>,
     confirm: Vec<PathBuf>,
     pub confirm_prompt: String,
+    /// newest last
+    undo: Vec<(UndoOp, String)>,
+    /// folders `U` returns to: where you were before each :cd, mark, gh, // jump...
+    jumps: Vec<PathBuf>,
+    /// added to the message when the running undo finishes
+    undo_note: Option<String>,
     pub external: Option<External>,
     pub should_quit: bool,
     /// `//` results replace the listing while this is set
@@ -146,6 +166,9 @@ impl App {
             job_rx,
             confirm: vec![],
             confirm_prompt: String::new(),
+            undo: vec![],
+            jumps: vec![],
+            undo_note: None,
             external: None,
             should_quit: false,
             find: None,
@@ -370,11 +393,28 @@ impl App {
         while let Ok(m) = self.job_rx.try_recv() {
             match m {
                 JobMsg::Progress(s) => self.job = Some(s),
-                JobMsg::Done { summary, errors, last } => {
+                JobMsg::Done { kind, summary, errors, last, pairs } => {
                     self.jobs_running = self.jobs_running.saturating_sub(1);
                     if self.jobs_running == 0 {
                         self.job = None;
                     }
+                    if !pairs.is_empty() {
+                        match kind {
+                            JobKind::Copy => {
+                                let v = pairs.into_iter().map(|(src, dst)| {
+                                    let t = lmtime(&dst);
+                                    (src, dst, t)
+                                });
+                                self.push_undo(UndoOp::Copy(v.collect()), summary.clone());
+                            }
+                            JobKind::Move => self.push_undo(UndoOp::Move(pairs), summary.clone()),
+                            JobKind::Delete | JobKind::Undo => {}
+                        }
+                    }
+                    let summary = match (kind, self.undo_note.take()) {
+                        (JobKind::Undo, Some(note)) => format!("{summary}; {note}"),
+                        _ => summary,
+                    };
                     match errors.first() {
                         None => self.info(summary),
                         Some(e) if errors.len() == 1 => self.err(format!("{summary}; failed: {e}")),
@@ -510,13 +550,11 @@ impl App {
             match (op, c) {
                 ('g', 'g') => self.move_to(if had_count { count - 1 } else { 0 }),
                 ('g', 'h') | ('g', '~') => self.cd_home(),
-                ('g', '/' | 'r') => {
-                    self.cd(Path::new("/"), true);
-                }
+                ('g', '/' | 'r') => self.jump(Path::new("/")),
                 ('g', 'd') => self.cd_xdg("Downloads"),
                 ('g', 'c') => {
                     let p = dirs::config_dir().unwrap_or_default();
-                    self.cd(&p, true);
+                    self.jump(&p);
                 }
                 ('y', 'y') => self.yank(RegKind::Copy, count),
                 ('d', 'd') => self.yank(RegKind::Cut, count),
@@ -534,11 +572,9 @@ impl App {
                     self.marks.insert(c, self.cwd.clone());
                     self.info(format!("mark '{c}' set"));
                 }
-                ('\'' | '`', '\'' | '`') => self.history_back(),
+                ('\'' | '`', '\'' | '`') => self.jump_back(),
                 ('\'' | '`', c) => match self.marks.get(&c).cloned() {
-                    Some(p) => {
-                        self.cd(&p, true);
-                    }
+                    Some(p) => self.jump(&p),
                     None => self.err(format!("mark not set: {c}")),
                 },
                 _ => {}
@@ -639,12 +675,14 @@ impl App {
                 self.visual = if self.visual.is_some() { None } else { Some(self.cur()) };
             }
             KeyCode::Char('u') => {
-                let n = self.selected.len();
-                self.selected.clear();
-                if n > 0 {
-                    self.info(format!("unselected {}", items(n)));
+                for _ in 0..count {
+                    self.undo();
+                    if self.jobs_running > 0 {
+                        break; // a move/copy undo runs in the background; one at a time
+                    }
                 }
             }
+            KeyCode::Char('U') => self.jump_back(),
             KeyCode::Char('*') => {
                 // invert the selection in this folder
                 for e in &self.entries {
@@ -765,7 +803,7 @@ impl App {
 
     fn cd_home(&mut self) {
         if let Some(h) = dirs::home_dir() {
-            self.cd(&h, true);
+            self.jump(&h);
         }
     }
 
@@ -774,8 +812,120 @@ impl App {
             .filter(|_| name == "Downloads")
             .or_else(|| dirs::home_dir().map(|h| h.join(name)));
         if let Some(p) = p {
-            self.cd(&p, true);
+            self.jump(&p);
         }
+    }
+
+    fn push_undo(&mut self, op: UndoOp, what: String) {
+        self.undo.push((op, what));
+        if self.undo.len() > UNDO_LEVELS {
+            self.undo.remove(0);
+        }
+    }
+
+    /// `u`: reverse the newest paste, rename or new file.
+    fn undo(&mut self) {
+        if self.jobs_running > 0 {
+            return self.err("wait for the running copy/move to finish first");
+        }
+        let Some((op, what)) = self.undo.pop() else {
+            return self.err("already at oldest change");
+        };
+        let left = self.undo.len();
+        let more = if left == 0 { String::new() } else { format!(" ({left} more to undo)") };
+        match op {
+            UndoOp::Move(pairs) => {
+                // back from where each item went to where it came from
+                self.undo_note = (!more.is_empty()).then(|| more.trim().to_string());
+                self.start_job(Job::MoveBack(pairs.into_iter().map(|(from, to)| (to, from)).collect()));
+            }
+            UndoOp::Copy(items) => {
+                let mut remove = vec![];
+                let mut kept = vec![];
+                for (orig, copy, t) in items {
+                    let name = copy.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    if copy.symlink_metadata().is_err() {
+                        continue; // already gone
+                    }
+                    if orig.symlink_metadata().is_err() {
+                        kept.push(format!("{name} (the original is gone)"));
+                    } else if lmtime(&copy) != t {
+                        kept.push(format!("{name} (changed since)"));
+                    } else {
+                        remove.push(copy);
+                    }
+                }
+                let note = match kept.len() {
+                    0 => None,
+                    _ => Some(format!("kept {}", kept.join(", "))),
+                };
+                if remove.is_empty() {
+                    return self.err(format!(
+                        "can't undo \"{what}\": {}",
+                        note.unwrap_or("the copies are gone".into())
+                    ));
+                }
+                let note = [note, (!more.is_empty()).then(|| more.trim().to_string())];
+                let note: Vec<String> = note.into_iter().flatten().collect();
+                self.undo_note = (!note.is_empty()).then(|| note.join("; "));
+                self.start_job(Job::RemoveCopies(remove));
+            }
+            UndoOp::Rename { from, to } => match files::move_path(&to, &from) {
+                Ok(()) => {
+                    let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let keep = if let Some(f) = &mut self.find {
+                        let rel = from.strip_prefix(&f.root).unwrap_or(&from).to_string_lossy().into_owned();
+                        if let Some(mut ne) = Entry::from_path(from.clone()) {
+                            ne.name = rel.clone();
+                            f.replace(&to, ne);
+                        }
+                        Some(rel)
+                    } else {
+                        (from.parent() == Some(&self.cwd)).then_some(name.clone())
+                    };
+                    self.reload(keep);
+                    self.info(format!("undo: renamed back to '{name}'{more}"));
+                }
+                Err(e) => self.err(format!("can't undo \"{what}\": {e}")),
+            },
+            UndoOp::Create { top, file } => {
+                if top.symlink_metadata().is_err() {
+                    return self.info(format!("undo: \"{what}\" is already gone{more}"));
+                }
+                if !files::untouched(&top, file.as_deref()) {
+                    return self.err(format!("can't undo \"{what}\": it has content now, so it was kept"));
+                }
+                let res = if top.is_dir() { std::fs::remove_dir_all(&top) } else { std::fs::remove_file(&top) };
+                match res {
+                    Ok(()) => {
+                        self.reload(None);
+                        self.info(format!("undo: removed {}{more}", what.trim_start_matches("created ")));
+                    }
+                    Err(e) => self.err(format!("can't undo \"{what}\": {}", files::err_str(&e))),
+                }
+            }
+        }
+    }
+
+    /// cd that `U` can return from.
+    fn jump(&mut self, target: &Path) {
+        let from = self.cwd.clone();
+        if self.cd(target, true) && self.cwd != from {
+            self.jumps.push(from);
+            if self.jumps.len() > UNDO_LEVELS {
+                self.jumps.remove(0);
+            }
+        }
+    }
+
+    /// `U`: back to the folder you were in before the last jump.
+    fn jump_back(&mut self) {
+        while let Some(p) = self.jumps.pop() {
+            if p != self.cwd && self.cd(&p, true) {
+                return self.info(format!("back to {}", tilde(&self.cwd)));
+            }
+        }
+        self.err("no earlier jump to go back to (U goes back past :cd, marks, gh, // and the like)");
     }
 
     fn history_back(&mut self) {
@@ -894,6 +1044,10 @@ impl App {
         }
         match std::fs::rename(&e.path, &dest) {
             Ok(()) => {
+                self.push_undo(
+                    UndoOp::Rename { from: e.path.clone(), to: dest.clone() },
+                    format!("renamed '{}' to '{new}'", e.name),
+                );
                 if let Some(f) = &mut self.find {
                     if let Some(mut ne) = Entry::from_path(dest.clone()) {
                         ne.name = dest.strip_prefix(&f.root).unwrap_or(&dest).to_string_lossy().into_owned();
@@ -923,6 +1077,14 @@ impl App {
         if path.symlink_metadata().is_ok() {
             return self.err(format!("{name}: already exists"));
         }
+        // the first folder (or the file) that doesn't exist yet: undo removes from there
+        let mut top = path.clone();
+        while let Some(parent) = top.parent() {
+            if parent.symlink_metadata().is_ok() {
+                break;
+            }
+            top = parent.to_path_buf();
+        }
         let res = if dir {
             std::fs::create_dir_all(&path)
         } else {
@@ -932,6 +1094,9 @@ impl App {
         };
         match res {
             Ok(()) => {
+                let what = if dir { format!("{}/", name.trim_end_matches('/')) } else { name.to_string() };
+                let file = (!dir).then(|| path.clone());
+                self.push_undo(UndoOp::Create { top, file }, format!("created {what}"));
                 // put the cursor on what was made (or on its top folder, for a/b/c)
                 let rel = path.strip_prefix(&self.cwd).ok();
                 let keep = rel
@@ -1200,10 +1365,18 @@ impl App {
             (dir, e.path.file_name().map(|n| n.to_string_lossy().into_owned()))
         };
         self.find = None;
+        // don't let cd remember the result's relative name as this folder's cursor
+        let here = self.cursor_mem.get(&self.cwd).cloned();
+        self.entries.clear();
+        if let Some(name) = here {
+            self.entries.extend(self.listing.iter().find(|e| e.name == name).cloned());
+        }
         if let Some(name) = focus {
             self.cursor_mem.insert(dir.clone(), name);
         }
-        if !self.cd(&dir, true) {
+        let from = self.cwd.clone();
+        self.jump(&dir);
+        if self.cwd == from {
             self.rebuild(None);
         }
     }
@@ -1290,12 +1463,15 @@ impl App {
             "q" | "q!" | "quit" | "qa" | "qa!" | "wq" | "x" => self.should_quit = true,
             "cd" => match arg {
                 "" => self.cd_home(),
-                "-" => self.history_back(),
+                // like the shell's cd -: back to where you were before the last jump
+                "-" => self.jump_back(),
                 _ => {
                     let p = self.resolve(arg);
-                    self.cd(&p, true);
+                    self.jump(&p);
                 }
             },
+            "U" | "back" => self.jump_back(),
+            "u" | "un" | "undo" => self.undo(),
             "e" | "edit" => {
                 if arg.is_empty() {
                     return self.edit(1);
@@ -1303,7 +1479,7 @@ impl App {
                 let p = self.resolve(arg);
                 if p.is_dir() {
                     // :e on a folder goes there, like netrw
-                    self.cd(&p, true);
+                    self.jump(&p);
                 } else {
                     self.edit_paths(vec![p]);
                 }
@@ -1447,6 +1623,11 @@ impl App {
             wait: true,
         });
     }
+}
+
+/// mtime of the path itself, not a symlink's target
+fn lmtime(p: &Path) -> Option<SystemTime> {
+    std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok()
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {

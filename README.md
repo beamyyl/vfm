@@ -54,9 +54,11 @@ vf() { local t; t=$(mktemp); vfm --choosedir "$t" "$@"; local d; d=$(cat "$t"); 
 | `h` `←` `Backspace` `-` | parent folder (the cursor lands on the folder you left) |
 | `Ctrl-o` `Tab` | back / forward through folders you visited |
 | `~` `gh` `g/` `gd` `gc` | home / root / Downloads / ~/.config |
-| `m{a-z}` `'{a-z}` `''` | set mark, jump to mark, previous folder |
+| `m{a-z}` `'{a-z}` | set mark, jump to mark |
+| `U` `''` `:cd -` `:back` | back to the folder you were in before the last jump (see below) |
 | `yy` `dd` `x` (`3yy`) | yank (copy) / cut |
 | `p` | paste into this folder (`name_1.ext` if the name is taken) |
+| `u` `:undo` (`3u`) | undo the last paste (copy or move), rename or new file (see below) |
 | `D` `Delete` `:rm` | delete permanently (asks first) |
 | `r` / `cw` | rename, keeping / clearing the old name |
 | `a` | new file; end the name with `/` for a folder (`a/b/` makes both) |
@@ -65,7 +67,7 @@ vf() { local t; t=$(mktemp); vfm --choosedir "$t" "$@"; local d; d=$(cat "$t"); 
 | `yp` `yn` `yd` | copy path / name / folder path to the clipboard (wl-copy, xclip, xsel, else OSC 52) |
 | `Space` | select, move down |
 | `V` | visual select, then `y` `d` `D`, or `Space` to add it to the selection |
-| `*` / `u` `Esc` | invert / clear the selection |
+| `*` / `Esc` | invert / clear the selection |
 | `/` | filter by name (smartcase); `Esc` clears |
 | `//` `:find [query]` | find files and folders anywhere below this folder (see below) |
 | `.` `zh` / `zp` | toggle hidden files / preview pane |
@@ -75,6 +77,23 @@ vf() { local t; t=$(mktemp); vfm --choosedir "$t" "$@"; local d; d=$(cat "$t"); 
 
 Copy, move and delete run in the background, so the UI stays responsive on big folders. The listing
 refreshes on its own when files change outside vfm.
+
+### Undo
+
+`u` undoes your file changes, newest first, up to 100 of them:
+
+- a **move** (`dd` + `p`) puts everything back where it came from
+- a **copy** (`yy` + `p`) deletes the copies. A copy that was changed after pasting is kept, and so is
+  one whose original has since disappeared, since it may be the only one left
+- a **rename** gets its old name back
+- a **new file or folder** (`a`, `:mkdir`, `:touch`) is removed, but only while it is still empty
+
+Deleting with `D` is permanent and can't be undone.
+
+`U` undoes a *jump* instead: it takes you back to the folder you were in before your last `:cd`,
+mark, `~`/`gh`/`g/`/`gd`/`gc`, `:e <folder>` or `//` result, however many `h`/`l` steps you took
+after it. Press it again to go further back. `''` and `:cd -` do the same. `Ctrl-o`/`Tab` still step
+back and forward through every folder you visited.
 
 ### Finding files
 
@@ -102,6 +121,8 @@ entries. Change the skipped names with `:set findignore=node_modules,dist`.
                                $f the file, $fs the selection (one per line)
 :sh                            a shell in this folder; exit to come back
 :find [query]                  fuzzy-find below this folder (same as //)
+:undo  :u                      undo the last paste, rename or new file
+:back  :U  :cd -               back to the folder before the last jump
 :sort name|time|size|ext
 :set hidden preview dirsfirst reverse sort=time     (noX turns off, X! toggles)
 ```
