@@ -147,7 +147,12 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
     let vis = app.visual_range();
     let wide = area.width >= 50;
     // width of the name column: borders, marker, size, time and the gaps between them
-    let name_w = (area.width as usize).saturating_sub(2 + 1 + 6 + 2 + if wide { 13 } else { 0 });
+    // number column: distance from the cursor (relativenumber) and/or line number (number)
+    let numbers = app.relative_number || app.number;
+    let cur = app.cur();
+    let num_w = if numbers { app.entries.len().to_string().len().max(2) } else { 0 };
+    let name_w = (area.width as usize)
+        .saturating_sub(2 + 1 + 6 + 2 + if wide { 13 } else { 0 } + if numbers { num_w + 1 } else { 0 });
     let rows: Vec<Row> = app
         .entries
         .iter()
@@ -176,7 +181,17 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
                 name.push(Span::styled(" →", Style::new().fg(DIM)));
             }
             let size = if e.is_dir { String::new() } else { files::human_bytes(e.size) };
-            let mut cells = vec![marker, Cell::from(Line::from(name)), Cell::from(Line::from(size).right_aligned())];
+            let mut cells = vec![];
+            if numbers {
+                let n = match (i == cur, app.relative_number, app.number) {
+                    // like vim: the cursor row shows its line number with 'number', else 0
+                    (true, _, true) | (_, false, true) => i + 1,
+                    _ => i.abs_diff(cur),
+                };
+                let st = if i == cur { Style::new().fg(Color::Yellow).bold() } else { Style::new().fg(DIM) };
+                cells.push(Cell::from(Line::from(n.to_string()).right_aligned()).style(st));
+            }
+            cells.extend([marker, Cell::from(Line::from(name)), Cell::from(Line::from(size).right_aligned())]);
             if wide {
                 cells.push(Cell::from(files::short_time(e.mtime, now)).style(Style::new().fg(DIM)));
             }
@@ -188,7 +203,11 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
 
-    let mut widths = vec![Constraint::Length(1), Constraint::Fill(1), Constraint::Length(6)];
+    let mut widths = vec![];
+    if numbers {
+        widths.push(Constraint::Length(num_w as u16));
+    }
+    widths.extend([Constraint::Length(1), Constraint::Fill(1), Constraint::Length(6)]);
     if wide {
         widths.push(Constraint::Length(12));
     }
@@ -328,65 +347,143 @@ fn draw_cmdline(f: &mut Frame, app: &App, area: Rect) {
     f.set_cursor_position((x, area.y));
 }
 
+const KEY_W: usize = 22;
+
 const HELP: &[(&str, &str)] = &[
-    ("", "Moving"),
-    ("j k ↓ ↑  (5j)", "down / up, with counts"),
-    ("gg G {n}G :{n}", "top / bottom / line n"),
-    ("Ctrl-d Ctrl-u", "half page down / up"),
-    ("Ctrl-f Ctrl-b", "page down / up"),
-    ("H M L", "top / middle / bottom of screen"),
-    ("l Enter →", "open folder, or open file with default app"),
+    ("", "Moving  (most take a count: 5j, 3Ctrl-d)"),
+    ("j k  ↓ ↑", "down / up"),
+    ("Ctrl-e Ctrl-y", "down / up one line"),
+    ("gg Home", "first entry  ({n}gg: line n)"),
+    ("G End", "last entry  ({n}G: line n)"),
+    (":{n}", "line n"),
+    ("Ctrl-d Ctrl-u", "half a page down / up"),
+    ("Ctrl-f Ctrl-b", "a page down / up"),
+    ("PageDown PageUp", "a page down / up"),
+    ("H M L", "top / middle / bottom of the screen"),
+    ("", ""),
+    ("", "Folders"),
+    ("l → Enter", "open folder, or open file with its default app"),
     ("h ← Backspace -", "parent folder"),
-    ("U Ctrl-o  Tab", "back / forward through every folder you were in"),
-    ("~ gh  g/  gd  gc", "home / root / Downloads / ~/.config"),
-    ("m{a-z}  '{a-z}", "set mark / jump to mark"),
-    ("''", "back to where you were before the last jump"),
-    (" ", "(jumps: :cd, marks, ~ gh g/ gd gc, // results, :e dir)"),
+    ("U Ctrl-o", "back through every folder you were in"),
+    ("Tab Ctrl-i", "forward again"),
+    ("~ gh g~", "home"),
+    ("g/ gr", "root ( / )"),
+    ("gd", "Downloads"),
+    ("gc", "~/.config"),
+    ("m{x}", "set mark x (any key) on this folder"),
+    ("'{x} `{x}", "jump to mark x"),
+    ("'' ``", "back to where you were before the last jump"),
+    (" ", "(jumps: :cd, marks, ~ gh g/ gd gc, :e <dir>, // results)"),
     ("", ""),
     ("", "Files"),
-    ("yy  (3yy)", "yank (copy) file"),
-    ("dd x", "cut file"),
-    ("p", "paste into this folder"),
-    ("u  :undo  (3u)", "undo paste (copy or move), rename or new file"),
-    ("D Delete  :rm", "delete permanently (asks first)"),
-    ("r  cw", "rename (keep / clear the name)"),
+    ("yy  (3yy)", "yank (copy)"),
+    ("dd x  (3dd)", "cut"),
+    ("p P", "paste into this folder (name_1.ext if taken)"),
+    ("u  (3u)", "undo the last paste, rename or new file"),
+    ("D Delete", "delete permanently; asks first (y = yes)"),
+    ("r", "rename, keeping the name (cursor before the extension)"),
+    ("cw", "rename, starting from an empty name"),
     ("a", "new file; end the name with / for a folder"),
-    ("e", "edit in $EDITOR"),
-    ("o", "open with default app (xdg-open)"),
-    ("yp yn yd", "copy path / name / folder path to clipboard"),
+    ("e", "edit in $VISUAL / $EDITOR"),
+    ("o", "open with the default app (xdg-open)"),
+    ("yp", "copy the path to the clipboard"),
+    ("yn", "copy the name to the clipboard"),
+    ("yd", "copy this folder's path to the clipboard"),
     ("Ctrl-g", "file info"),
     ("", ""),
     ("", "Selecting"),
-    ("Space", "toggle select, move down"),
-    ("V v", "visual select, then y d D Space"),
-    ("*", "invert selection"),
-    ("Esc", "clear selection"),
+    ("Space", "select / unselect, move down"),
+    ("V v", "visual mode: select a range by moving"),
+    (" ", "then y yank, d x cut, D delete, Space v keep selected"),
+    ("*", "invert the selection in this folder"),
+    ("Esc", "leave visual mode, then // results, then the filter,"),
+    (" ", "then clear the selection"),
+    (" ", "y dd D e o yp yn act on the selection if there is one"),
     ("", ""),
     ("", "View"),
-    ("/", "filter by name (smartcase); Esc clears"),
-    ("//  :find [q]", "fuzzy-find in all folders below this one"),
-    (" ", "while typing: ↑↓ pick, Tab go to its folder"),
-    (" ", "in results: l/Enter open, gf go to its folder, h/Esc back"),
-    (". zh", "toggle hidden files"),
-    ("zp", "toggle preview pane"),
-    ("s S", "cycle sort / reverse"),
-    ("Ctrl-r", "reload"),
+    ("/", "filter this folder by name (smartcase)"),
+    (" ", "Enter keeps the filter, Esc clears it"),
+    (". zh", "show / hide hidden files"),
+    ("zp", "show / hide the preview pane"),
+    ("s", "cycle sort: name, time, size, ext"),
+    ("S", "reverse the sort"),
+    ("Ctrl-r Ctrl-l", "reload the folder"),
+    ("? F1", "this help"),
     ("", ""),
-    ("", "Commands"),
-    (":cd <dir>  :cd -", "change folder (Tab completes)"),
-    (":mkdir :touch", "create folder / file"),
-    (":mv <name>", "rename / move the file under the cursor"),
-    (":e [file]", "edit"),
-    (":!cmd", "shell command; % = file, $f, $fs = selection"),
-    (":sh", "open a shell here"),
-    (":set hidden preview dirsfirst reverse sort=time", "options (no…, …! to toggle)"),
-    (":sort name|time|size|ext", "sort"),
-    (":set findignore=a,b", "folders // skips (node_modules,__pycache__)"),
-    ("q ZZ :q", "quit"),
+    ("", "Finding  (// or :find)"),
+    ("//", "fuzzy-find in all folders below this one"),
+    (" ", "words must all match; an uppercase letter = case-sensitive"),
+    ("↑ ↓ Ctrl-p Ctrl-n", "while typing: pick a result"),
+    ("Tab", "while typing: go to the result's folder"),
+    ("Enter", "stop typing and browse the results"),
+    ("l → Enter", "in results: open (folder: go in, file: go to it)"),
+    ("gf", "in results: go to the folder the result is in"),
+    ("/", "in results: edit the query"),
+    ("h ← Esc", "in results: back to the folder"),
+    ("", ""),
+    ("", "Quitting"),
+    ("q ZZ ZQ", "quit"),
+    (":q :quit :qa :wq :x", "quit (also :q! :qa!)"),
+    ("Ctrl-c", "cancel; shows how to quit"),
+    ("", ""),
+    ("", "Commands  (: opens the command line, ! opens it with :!)"),
+    (":cd [dir]", "go to dir (none: home); Tab completes"),
+    (":cd -  :back  :U", "back, like U"),
+    (":forward :fwd", "forward, like Tab"),
+    (":e :edit [file]", "edit file (none: the one under the cursor)"),
+    (" ", "on a folder: go there"),
+    (":open [file]", "open with the default app"),
+    (":mkdir :md <dir>", "new folder (a/b/c makes all of them)"),
+    (":touch :new <file>", "new empty file"),
+    (":mv :rename :ren", "rename / move the file under the cursor"),
+    (" ", "with no name: opens the rename prompt"),
+    (":rm :delete :del", "delete, asks first"),
+    (":rm! :delete!", "delete without asking"),
+    (":paste :pu :put", "paste, like p"),
+    (":undo :un :u", "undo, like u"),
+    (":find :fd :fi [q]", "fuzzy-find, like //"),
+    (":filter [text]", "filter this folder (none: clear)"),
+    (":sort <how>", "name, time, size or ext"),
+    (" ", "(also natural, mtime, date, extension, type)"),
+    (":!cmd", "run in sh; % = quoted file under the cursor,"),
+    (" ", "$f = that file, $fs = the selection, one per line"),
+    (":! :sh :shell :term", "open $SHELL here; exit to come back"),
+    (":help :h", "this help"),
+    ("", ""),
+    ("", "Options  (:set or :se)"),
+    (":set", "show the current settings"),
+    (":set hidden  hid", "show hidden files"),
+    (":set preview", "show the preview pane"),
+    (":set dirsfirst", "folders before files"),
+    (":set reverse  rev", "reverse the sort"),
+    (":set relativenumber", "distance numbers: 7j / 7k reach a row (rnu)"),
+    (":set number  nu", "line numbers; with rnu, on the cursor row"),
+    (" ", "noX turns X off, X! or invX toggles it"),
+    (":set sort=<how>", "same as :sort"),
+    (":set findignore=a,b", "folder names // skips"),
+    (" ", "(default node_modules,__pycache__; also fi=)"),
+    ("", ""),
+    ("", "Command line  (:, /, //, rename, new)"),
+    ("← → Home End", "move the cursor"),
+    ("Ctrl-b Ctrl-e", "start / end of the line"),
+    ("Backspace Delete", "delete a character (Backspace on empty: cancel)"),
+    ("Ctrl-w", "delete a word"),
+    ("Ctrl-u", "delete to the start"),
+    ("Tab", "complete a command or path"),
+    ("↑ ↓", "command history (in :)"),
+    ("Enter", "run / accept"),
+    ("Esc Ctrl-c", "cancel"),
+    ("", ""),
+    ("", "This help"),
+    ("j k ↓ ↑", "scroll"),
+    ("Ctrl-d Ctrl-u", "half a page"),
+    ("Ctrl-f Ctrl-b", "a page (also PageDown PageUp)"),
+    ("gg G", "top / bottom"),
+    ("q Esc ?", "close"),
 ];
 
 fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
-    let w = area.width.saturating_sub(8).min(76);
+    let w = area.width.saturating_sub(4).min(86);
     let h = area.height.saturating_sub(4);
     let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + 2, width: w, height: h };
     f.render_widget(Clear, r);
@@ -400,7 +497,7 @@ fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
                 Line::styled(d.to_string(), Style::new().fg(Color::Yellow).bold())
             } else {
                 Line::from(vec![
-                    Span::styled(format!("  {k:<22}"), Style::new().fg(ACCENT)),
+                    Span::styled(format!("  {k:<KEY_W$}"), Style::new().fg(ACCENT)),
                     Span::raw(d.to_string()),
                 ])
             }

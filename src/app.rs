@@ -91,6 +91,10 @@ pub struct App {
     pub show_hidden: bool,
     pub show_preview: bool,
     pub dirs_first: bool,
+    /// vim's 'relativenumber': each row shows its distance from the cursor
+    pub relative_number: bool,
+    /// vim's 'number': line numbers; with relativenumber, only on the cursor row
+    pub number: bool,
     pub sort: Sort,
     pub sort_rev: bool,
     pub message: Option<(String, bool)>,
@@ -147,6 +151,8 @@ impl App {
             show_hidden: false,
             show_preview: true,
             dirs_first: true,
+            relative_number: true,
+            number: false,
             sort: Sort::Name,
             sort_rev: false,
             message: None,
@@ -1548,6 +1554,8 @@ impl App {
                         if self.dirs_first { " dirsfirst" } else { " nodirsfirst" },
                     );
                     s.push_str(if self.show_preview { " preview" } else { " nopreview" });
+                    s.push_str(if self.relative_number { " relativenumber" } else { " norelativenumber" });
+                    s.push_str(if self.number { " number" } else { " nonumber" });
                     return self.info(s);
                 }
                 for a in arg.split_whitespace() {
@@ -1612,6 +1620,8 @@ impl App {
             "preview" => &mut self.show_preview,
             "dirsfirst" => &mut self.dirs_first,
             "reverse" | "rev" => &mut self.sort_rev,
+            "relativenumber" | "rnu" => &mut self.relative_number,
+            "number" | "nu" => &mut self.number,
             _ => return Err(format!("unknown option: {name}")),
         };
         *slot = val.unwrap_or(!*slot);
