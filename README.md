@@ -49,9 +49,12 @@ vf() { local t; t=$(mktemp); vfm --choosedir "$t" "$@"; local d; d=$(cat "$t"); 
 ### Keys
 
 Most keys take a count, as in vim: `5j`, `3yy`, `2Ctrl-d`, `3u`, `10G`. The grey number next to each
-entry is its distance from the cursor (the cursor's own row shows a yellow `0`), so the count to reach
-it is right there: an entry marked `7` is `7j` or `7k` away. See `relativenumber` and `number` in
-[Settings](#settings).
+entry is its distance from the cursor, so the count to reach it is right there: an entry marked `7` is
+`7j` or `7k` away. The cursor's own row shows its line number in yellow instead (on the 10th entry, a
+yellow `10`, with a `1` above and below it), which is the number for `{n}G`.
+
+Don't want them? `zn` hides the numbers (and brings them back), and `set nornu nonu` in your
+[vfmrc](#settings) turns them off for good. `relativenumber` and `number` can also be set separately.
 
 **Moving**
 
@@ -116,6 +119,7 @@ collect files from several places and paste them all at once.
 | `//` | find files and folders anywhere below this folder (see [Finding files](#finding-files)) |
 | `.` `zh` | show / hide hidden files |
 | `zp` | show / hide the preview pane |
+| `zn` | show / hide the number column |
 | `s` / `S` | cycle the sort (name, time, size, ext) / reverse it |
 | `Ctrl-r` `Ctrl-l` | reload the folder |
 | `?` `F1` | help |
@@ -230,7 +234,7 @@ In the help screen: `j` `k` `↓` `↑` scroll, `Ctrl-d` `Ctrl-u` half a page, `
 | `dirsfirst` | on | list folders before files |
 | `reverse` `rev` | off | reverse the sort (same as `S`) |
 | `relativenumber` `rnu` | on | number each entry by its distance from the cursor, for `7j` / `7k` |
-| `number` `nu` | off | line numbers. With `relativenumber` too, the cursor row shows its line number (for `{n}G`) instead of `0`, like vim's hybrid mode |
+| `number` `nu` | on | the cursor row shows its line number (for `{n}G`). Without `relativenumber`, every row shows its line number. With `nonumber` and `relativenumber`, the cursor row shows `0` |
 | `sort=<how>` | `name` | same as `:sort` |
 | `findignore=a,b` `fi=a,b` | `node_modules,__pycache__` | folder names `//` doesn't search |
 

@@ -152,7 +152,8 @@ impl App {
             show_preview: true,
             dirs_first: true,
             relative_number: true,
-            number: false,
+            // together: the cursor row shows its line number, the others their distance
+            number: true,
             sort: Sort::Name,
             sort_rev: false,
             message: None,
@@ -576,6 +577,13 @@ impl App {
                 ('Z', 'Z') | ('Z', 'Q') => self.should_quit = true,
                 ('z', 'h') => self.toggle_hidden(),
                 ('z', 'p') => self.toggle_preview(),
+                ('z', 'n') => {
+                    // hide the number column, or bring back the default (hybrid) numbers
+                    let on = !(self.relative_number || self.number);
+                    self.relative_number = on;
+                    self.number = on;
+                    self.info(if on { "numbers on" } else { "numbers off (zn or :set rnu nu to bring them back)" });
+                }
                 ('m', c) => {
                     self.marks.insert(c, self.cwd.clone());
                     self.info(format!("mark '{c}' set"));
