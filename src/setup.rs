@@ -233,7 +233,20 @@ fn key_of(line: &str) -> Option<&str> {
     line.split_once('=').map(|(k, _)| k.trim())
 }
 
+/// dbus-broker (most desktops' session bus) only reads service files at startup or when told to
+fn reload_dbus() {
+    let ok = Command::new("busctl")
+        .args(["--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReloadConfig"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        println!("  couldn't reload D-Bus: log out and in for \"Show in folder\" and the dialogs to switch");
+    }
+}
+
 fn restart_portal() {
+    // the new D-Bus services first, or the portal can't start vfm
+    reload_dbus();
     // it reads its config only at startup
     let ok = Command::new("systemctl")
         .args(["--user", "try-restart", "xdg-desktop-portal.service"])
