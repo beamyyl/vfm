@@ -14,6 +14,7 @@ use ratatui::{
 
 use crate::files::{self, Entry, Job, JobKind, JobMsg, Preview, Sort};
 use crate::find::Find;
+use crate::pick::{Pick, PickKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -27,8 +28,10 @@ pub enum Mode {
     Rename,
     /// `a`: new file, or folder if the name ends in `/`
     Create,
-    /// y/n question (delete)
+    /// y/n question (delete, or overwrite when saving)
     Confirm,
+    /// picker mode, Save: editing the file name
+    SaveAs,
     Help,
 }
 
@@ -128,6 +131,10 @@ pub struct App {
     find_shown: std::time::Instant,
     /// folder names `//` never descends into
     pub find_ignore: Vec<String>,
+    /// `--pick`: vfm is an Open / Save dialog
+    pub pick: Option<Pick>,
+    /// picker mode: the file to save over once the overwrite question is answered
+    confirm_pick: Option<PathBuf>,
 }
 
 impl App {
@@ -181,6 +188,8 @@ impl App {
             find: None,
             find_shown: std::time::Instant::now(),
             find_ignore: vec!["node_modules".into(), "__pycache__".into()],
+            pick: None,
+            confirm_pick: None,
         };
         app.run_rc();
 
@@ -268,6 +277,7 @@ impl App {
             .listing
             .iter()
             .filter(|e| self.show_hidden || !e.hidden())
+            .filter(|e| self.pick.as_ref().is_none_or(|p| p.shows(&e.name, e.is_dir)))
             .filter(|e| {
                 f.is_empty() || if smart { e.name.contains(f) } else { e.name.to_lowercase().contains(&fl) }
             })
@@ -495,7 +505,9 @@ impl App {
             Mode::Normal => self.key_normal(k),
             Mode::Help => self.key_help(k),
             Mode::Confirm => self.key_confirm(k),
-            Mode::Command | Mode::Filter | Mode::Find | Mode::Rename | Mode::Create => self.key_cmdline(k),
+            Mode::Command | Mode::Filter | Mode::Find | Mode::Rename | Mode::Create | Mode::SaveAs => {
+                self.key_cmdline(k)
+            }
         }
         self.update_preview();
     }
@@ -524,7 +536,16 @@ impl App {
 
     fn key_confirm(&mut self, k: KeyEvent) {
         self.mode = Mode::Normal;
-        if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+        let yes = matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y'));
+        if let Some(target) = self.confirm_pick.take() {
+            if yes {
+                self.finish_pick(vec![target]);
+            } else {
+                self.info("not saved; :w name saves under another name");
+            }
+            return;
+        }
+        if yes {
             let paths = std::mem::take(&mut self.confirm);
             self.start_job(Job::Delete(paths));
         } else {
@@ -573,10 +594,12 @@ impl App {
                     let s = self.cwd.display().to_string();
                     self.to_clipboard(&s, "folder path");
                 }
+                ('c', 'w') if self.saving() => self.start_save_as(true),
                 ('c', 'w') => self.start_rename(true),
                 ('Z', 'Z') | ('Z', 'Q') => self.should_quit = true,
                 ('z', 'h') => self.toggle_hidden(),
                 ('z', 'p') => self.toggle_preview(),
+                ('z', 'f') => self.cycle_pick_filter(),
                 ('z', 'n') => {
                     // hide the number column, or bring back the default (hybrid) numbers
                     let on = !(self.relative_number || self.number);
@@ -727,6 +750,7 @@ impl App {
                 self.ask_delete(t);
             }
             KeyCode::Char('x') => self.yank(RegKind::Cut, count),
+            KeyCode::Char('r') if self.saving() => self.start_save_as(false),
             KeyCode::Char('r') => self.start_rename(false),
             KeyCode::Char('a') => {
                 self.enter_cmdline(Mode::Create, "");
@@ -767,6 +791,9 @@ impl App {
 
     fn open(&mut self) {
         let Some(e) = self.current().cloned() else { return };
+        if !e.is_dir && self.pick.is_some() {
+            return self.pick_file(e.path);
+        }
         if e.is_dir {
             self.cd(&e.path, true);
         } else if e.broken {
@@ -1225,6 +1252,7 @@ impl App {
                         }
                     }
                     Mode::Rename => self.rename_to(&line),
+                    Mode::SaveAs => self.save_as(&line),
                     Mode::Create => self.create(&line, false),
                     _ => {}
                 }
@@ -1495,6 +1523,9 @@ impl App {
             None => (line, ""),
         };
         match cmd {
+            // picker mode: :w chooses, :q cancels
+            "w" | "write" | "wq" | "x" | "pick" if self.pick.is_some() => self.pick_accept(arg),
+            "w" | "write" => self.err("nothing to write: vfm writes files as you go"),
             "q" | "q!" | "quit" | "qa" | "qa!" | "wq" | "x" => self.should_quit = true,
             "cd" => match arg {
                 "" => self.cd_home(),
@@ -1607,6 +1638,8 @@ impl App {
                     self.find_ignore = v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
                     Ok(())
                 }
+                // read by `vfm --dbus`: the terminal its windows open in
+                "terminal" => Ok(()),
                 "sort" => {
                     self.sort = Sort::parse(v).ok_or(format!("sort by: name, time, size or ext, not {v}"))?;
                     Ok(())
@@ -1634,6 +1667,131 @@ impl App {
         };
         *slot = val.unwrap_or(!*slot);
         Ok(())
+    }
+
+    // ------------------------------------------------------------ picker mode
+
+    fn saving(&self) -> bool {
+        self.pick.as_ref().is_some_and(|p| p.kind == PickKind::Save)
+    }
+
+    fn finish_pick(&mut self, paths: Vec<PathBuf>) {
+        if let Some(p) = &mut self.pick {
+            p.result = Some(paths);
+        }
+        self.should_quit = true;
+    }
+
+    /// Enter on a file
+    fn pick_file(&mut self, path: PathBuf) {
+        let Some(p) = &self.pick else { return };
+        match p.kind {
+            PickKind::Open if p.directory => self.err("choosing a folder: go into it and :w"),
+            PickKind::Open if p.multiple && !self.selected.is_empty() => self.pick_accept(""),
+            PickKind::Open => self.finish_pick(vec![path]),
+            PickKind::Save => self.save_to(path),
+            PickKind::SaveFiles => self.err("choosing a folder to save into: go into it and :w"),
+        }
+    }
+
+    /// `:w [name]`
+    fn pick_accept(&mut self, arg: &str) {
+        let Some(p) = &self.pick else { return };
+        let (kind, multiple, directory, name) = (p.kind, p.multiple, p.directory, p.name.clone());
+        match kind {
+            PickKind::Save => {
+                let name = if arg.is_empty() { name } else { arg.to_string() };
+                if name.is_empty() {
+                    return self.err("give it a name: :w name");
+                }
+                let target = self.resolve(&name);
+                self.save_to(target);
+            }
+            PickKind::SaveFiles => {
+                let dir = if arg.is_empty() { self.cwd.clone() } else { self.resolve(arg) };
+                if !dir.is_dir() {
+                    return self.err(format!("{}: not a folder", tilde(&dir)));
+                }
+                self.finish_pick(vec![dir]);
+            }
+            PickKind::Open => {
+                let mut sel: Vec<PathBuf> =
+                    self.selected.iter().filter(|p| p.is_dir() == directory).cloned().collect();
+                sel.sort();
+                if !sel.is_empty() {
+                    if !multiple && sel.len() > 1 {
+                        return self.err(format!("pick just one; {} are selected (Esc clears)", sel.len()));
+                    }
+                    return self.finish_pick(sel);
+                }
+                let target = if !arg.is_empty() {
+                    self.resolve(arg)
+                } else if directory {
+                    self.cwd.clone()
+                } else {
+                    match self.current() {
+                        Some(e) if !e.is_dir => e.path.clone(),
+                        _ => return self.err("move to a file and press Enter (or Space to select files)"),
+                    }
+                };
+                match (directory, target.is_dir(), target.exists()) {
+                    (_, _, false) => self.err(format!("{}: no such file or folder", tilde(&target))),
+                    (true, false, _) => self.err(format!("{}: not a folder", tilde(&target))),
+                    (false, true, _) => self.err(format!("{}: that's a folder; pick a file", tilde(&target))),
+                    _ => self.finish_pick(vec![target]),
+                }
+            }
+        }
+    }
+
+    fn save_to(&mut self, target: PathBuf) {
+        if target.is_dir() {
+            return self.err(format!("{}: is a folder", tilde(&target)));
+        }
+        if !target.parent().is_some_and(Path::is_dir) {
+            return self.err(format!("{}: no such folder (a makes one)", tilde(target.parent().unwrap_or(&target))));
+        }
+        if let Some(p) = &mut self.pick {
+            p.name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        }
+        if target.exists() {
+            let name = target.file_name().unwrap_or_default().to_string_lossy();
+            self.confirm_prompt = format!("{name} already exists. Replace it? [y/N]");
+            self.confirm_pick = Some(target);
+            self.mode = Mode::Confirm;
+            return;
+        }
+        self.finish_pick(vec![target]);
+    }
+
+    /// `r` / `cw` while saving: edit the name to save as
+    fn start_save_as(&mut self, clear: bool) {
+        let name = if clear { String::new() } else { self.pick.as_ref().map(|p| p.name.clone()).unwrap_or_default() };
+        self.enter_cmdline(Mode::SaveAs, &name);
+        // cursor before the extension, like r
+        if let Some(dot) = name.rfind('.').filter(|&i| i > 0) {
+            self.cmd_pos = dot;
+        }
+    }
+
+    fn save_as(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return self.info("name unchanged");
+        }
+        let target = self.resolve(name);
+        self.save_to(target);
+    }
+
+    fn cycle_pick_filter(&mut self) {
+        let Some(p) = &mut self.pick else { return self.err("zf: no file types to choose from") };
+        if p.filters.is_empty() {
+            return self.info("showing all files");
+        }
+        p.filter_idx = (p.filter_idx + 1) % (p.filters.len() + 1);
+        let label = p.filter_label();
+        self.rebuild(None);
+        self.info(format!("showing: {label}"));
     }
 
     /// `$f`: the file under the cursor, `$fs`: the selection (or `$f`), one per line,

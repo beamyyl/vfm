@@ -8,6 +8,7 @@ use ratatui::{
 
 use crate::app::{App, Mode, RegKind, tilde};
 use crate::files::{self, Entry, Preview};
+use crate::pick::PickKind;
 
 const ACCENT: Color = Color::Cyan;
 const DIM: Color = Color::DarkGray;
@@ -48,11 +49,30 @@ fn block<'a>(title: impl Into<Line<'a>>) -> Block<'a> {
 }
 
 fn draw_top(f: &mut Frame, app: &App, area: Rect) {
+    let label = match &app.pick {
+        None => " vfm ".to_string(),
+        Some(p) if !p.title.is_empty() => format!(" {} ", p.title),
+        Some(p) => match p.kind {
+            PickKind::Open if p.directory => " Choose a folder ".into(),
+            PickKind::Open if p.multiple => " Open files ".into(),
+            PickKind::Open => " Open a file ".into(),
+            PickKind::Save => " Save ".into(),
+            PickKind::SaveFiles => " Save files into ".into(),
+        },
+    };
     let mut spans = vec![
-        Span::styled(" vfm ", Style::new().fg(Color::Black).bg(ACCENT).bold()),
+        Span::styled(label, Style::new().fg(Color::Black).bg(ACCENT).bold()),
         Span::raw("  "),
         Span::styled(tilde(&app.cwd), Style::new().fg(Color::Blue).bold()),
     ];
+    if let Some(p) = &app.pick {
+        spans.push(Span::styled("   │ ", Style::new().fg(DIM)));
+        spans.push(Span::styled(p.hint(), Style::new().fg(Color::Yellow)));
+        if !p.filters.is_empty() {
+            spans.push(Span::styled("   │ ", Style::new().fg(DIM)));
+            spans.push(Span::styled(format!("{} (zf)", p.filter_label()), Style::new().fg(Color::Cyan)));
+        }
+    }
     if let Some(job) = &app.job {
         spans.push(Span::styled("   │ ", Style::new().fg(DIM)));
         spans.push(Span::styled(format!("⟳ {job}"), Style::new().fg(Color::Yellow)));
@@ -261,7 +281,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Mode::Filter => ("FILTER", Color::Yellow),
         Mode::Find => ("FIND", Color::Yellow),
         _ if app.find.is_some() => ("FIND", ACCENT),
-        Mode::Rename | Mode::Create => ("INSERT", Color::Green),
+        Mode::Rename | Mode::Create | Mode::SaveAs => ("INSERT", Color::Green),
         _ => ("NORMAL", ACCENT),
     };
     let mut left = vec![
@@ -317,6 +337,7 @@ fn draw_cmdline(f: &mut Frame, app: &App, area: Rect) {
         Mode::Filter => "/",
         Mode::Find => "//",
         Mode::Rename => "rename: ",
+        Mode::SaveAs => "save as: ",
         Mode::Create => "new (end with / for a folder): ",
         Mode::Confirm => {
             let line = Line::styled(app.confirm_prompt.clone(), Style::new().fg(Color::Red).bold());
@@ -421,6 +442,14 @@ const HELP: &[(&str, &str)] = &[
     ("gf", "in results: go to the folder the result is in"),
     ("/", "in results: edit the query"),
     ("h ← Esc", "in results: back to the folder"),
+    ("", ""),
+    ("", "Open / Save dialogs  (vfm --pick, or an app's dialog after vfm --set-default)"),
+    ("l → Enter", "open: pick the file under the cursor (or the selection)"),
+    (" ", "save: save over that file (asks first)"),
+    (":w [name]", "pick: the selection, this folder, or save here (as name)"),
+    ("r  cw", "save: change the name to save as"),
+    ("zf", "next file type (Images, All files...)"),
+    ("q :q", "cancel the dialog"),
     ("", ""),
     ("", "Quitting"),
     ("q ZZ ZQ", "quit"),

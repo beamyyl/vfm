@@ -11,7 +11,80 @@ make install                  # just for you: ~/.local
 make uninstall                # (sudo make uninstall for the system-wide one)
 ```
 
-`make help` lists every target. Building needs a Rust toolchain (edition 2024).
+`make help` lists every target. Building needs a Rust toolchain (edition 2024). `make dist` builds a
+release tarball in `target/`.
+
+Or use a prebuilt release: download the tarball from the
+[releases page](https://github.com/beamyyl/vfm/releases), then
+
+```sh
+tar xzf vfm-*-x86_64-linux.tar.gz && cd vfm-*-x86_64-linux
+./install.sh                  # ~/.local   (sudo ./install.sh for /usr/local)
+```
+
+The prebuilt binary needs glibc 2.39 or newer (Ubuntu 24.04+, Fedora 40+, Debian 13, Arch).
+
+### As your default file manager
+
+```sh
+sudo make clean install       # the Open / Save dialogs need sudo once, see below
+vfm --set-default             # as yourself, no sudo (or: make default)
+```
+
+`--set-default` makes vfm the file manager for everything it can be:
+
+- **Folders** you open from other apps: double-clicking a folder on the desktop, "Open folder" after a
+  download, `xdg-open ~/Downloads`.
+- **"Show in folder"** (browsers' downloads list, "Open containing folder"): vfm opens with the cursor
+  on the file. If another file manager is already running it keeps answering until it quits
+  (`nautilus -q`).
+- **Open / Save dialogs**, "Upload…" and "Save as…": vfm opens in a new terminal window as the dialog.
+  This works in apps that use the desktop's file chooser portal: every Flatpak and Snap app (Ubuntu's
+  Firefox is a Snap, so are Discord or Spotify from Flathub), and apps that opt in, like Chromium-based
+  browsers on most desktops. Other GTK and Qt apps keep their own dialog.
+
+Each dialog says what to do in the top bar:
+
+| Dialog | Keys |
+| --- | --- |
+| Open a file | `Enter` picks the file under the cursor; with several allowed, `Space` selects and `:w` picks them |
+| Choose a folder | go into it and `:w` |
+| Save | go to the folder and `:w`; `r` or `cw` changes the name, `:w other.pdf` saves under another one. Saving over a file (`Enter` on it) asks first |
+| any | `zf` switches the file type (Images, PDF, All files…), `q` cancels, and closing the window cancels too |
+
+All other keys work as usual, so you can make a folder with `a` before saving into it. The next dialog
+opens where the last one finished.
+
+The windows open in your desktop's default terminal (`xdg-terminal-exec`), or the first terminal vfm
+finds. To choose one, put it in your [vfmrc](#settings); the command is added at the end:
+
+```vim
+set terminal=kitty
+set terminal=foot --title vfm
+set terminal=gnome-terminal --
+```
+
+`vfm --unset-default` (or `make undefault`) undoes all of it.
+
+How it works: D-Bus starts `vfm --dbus` when an app asks, and it quits after 10 idle minutes. It
+answers as `org.freedesktop.FileManager1` and as a backend for xdg-desktop-portal's FileChooser.
+`--set-default` writes `~/.local/share/dbus-1/services/*.service`, sets
+`org.freedesktop.impl.portal.FileChooser=vfm` in `~/.config/xdg-desktop-portal/<desktop>-portals.conf`
+(keeping the line it replaced, for `--unset-default`), and restarts xdg-desktop-portal.
+xdg-desktop-portal only finds backends in `/usr/share/xdg-desktop-portal/portals/`, which is why the
+dialogs need `sudo make install` (or `sudo make install-portal` if you installed to `~/.local`).
+
+### Picker mode in scripts
+
+The dialog is `vfm --pick`, which you can use yourself. It prints the chosen paths, one per line
+(nothing if cancelled):
+
+```sh
+img=$(vfm --pick open --filter "$(printf 'Images\n*.png\n*.jpg')")
+vfm --pick open --multiple ~/Music | mpv --playlist=-
+dest=$(vfm --pick save --name report.pdf ~/Documents)
+dir=$(vfm --pick open --directory)
+```
 
 ## Usage
 
@@ -237,6 +310,7 @@ In the help screen: `j` `k` `↓` `↑` scroll, `Ctrl-d` `Ctrl-u` half a page, `
 | `number` `nu` | on | the cursor row shows its line number (for `{n}G`). Without `relativenumber`, every row shows its line number. With `nonumber` and `relativenumber`, the cursor row shows `0` |
 | `sort=<how>` | `name` | same as `:sort` |
 | `findignore=a,b` `fi=a,b` | `node_modules,__pycache__` | folder names `//` doesn't search |
+| `terminal=<command>` | your default | the terminal Open / Save dialogs and "Show in folder" open in (see [above](#as-your-default-file-manager)) |
 
 `:set X` turns an option on, `:set noX` off, and `:set X!` or `:set invX` toggles it. Several can go on
 one line: `:set hidden nopreview sort=time`.
