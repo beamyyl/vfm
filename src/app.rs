@@ -1597,7 +1597,12 @@ impl App {
                     s.push_str(if self.number { " number" } else { " nonumber" });
                     return self.info(s);
                 }
-                for a in arg.split_whitespace() {
+                // terminal= is a command with arguments: it takes the rest of the line
+                let (words, terminal) = match arg.find("terminal=") {
+                    Some(i) if i == 0 || arg[..i].ends_with(' ') => (&arg[..i], Some(&arg[i..])),
+                    _ => (arg, None),
+                };
+                for a in words.split_whitespace().chain(terminal) {
                     if let Err(e) = self.set_option(a) {
                         return self.err(e);
                     }

@@ -315,6 +315,9 @@ In the help screen: `j` `k` `↓` `↑` scroll, `Ctrl-d` `Ctrl-u` half a page, `
 `:set X` turns an option on, `:set noX` off, and `:set X!` or `:set invX` toggles it. Several can go on
 one line: `:set hidden nopreview sort=time`.
 
+To start from a template with every option and its default, run `vfm --write-config` (it won't
+overwrite a vfmrc you already have), or `vfm --print-config` to see it.
+
 `~/.config/vfm/vfmrc` holds commands run at startup, one per line. The leading `:` is optional, and
 lines starting with `"` or `#` are comments. A line with a mistake is reported with its line number
 when vfm starts.

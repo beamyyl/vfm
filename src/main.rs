@@ -3,6 +3,7 @@ mod dbus;
 mod files;
 mod find;
 mod pick;
+mod rc;
 mod setup;
 mod ui;
 mod uri;
@@ -40,6 +41,8 @@ usage: vfm [--choosedir FILE] [DIR | FILE]
   --set-default      make vfm your file manager: folders, \"Show in folder\" and the
                      Open / Save dialogs of apps that use the desktop portal
   --unset-default    undo --set-default
+  --print-config     print a vfmrc with every option and its default
+  --write-config     save that as ~/.config/vfm/vfmrc (if you don't have one yet)
   -h, --help         this help
   -V, --version      version
 
@@ -70,6 +73,11 @@ fn main() -> anyhow::Result<()> {
             "--dbus" => return dbus::run(),
             "--set-default" => return setup::set_default(),
             "--unset-default" => return setup::unset_default(),
+            "--print-config" => {
+                print!("{}", rc::TEMPLATE);
+                return Ok(());
+            }
+            "--write-config" => return rc::write_config(),
             "--pick" => pick = Some(Pick::new(&next_str(&mut args, "--pick")?).map_err(anyhow::Error::msg)?),
             "--multiple" | "--directory" => pick_opts.push((a.clone(), String::new())),
             "--name" | "--filter" | "--title" | "--pick-out" => {
